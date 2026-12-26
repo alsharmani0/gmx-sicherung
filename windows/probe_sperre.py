@@ -1,5 +1,6 @@
 """Dritte Probe: ZIP-Fassung unter Windows 11 mit eingeschaltetem Smart App Control, von Einrichten bis Entfernen."""
 
+import ctypes
 import os
 import subprocess
 import time
@@ -17,6 +18,17 @@ ZIP = Path.home() / "Desktop" / "GMX-Sicherung"
 def gesperrt():
     return ps("Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-CodeIntegrity/Operational'; Id=3077} "
               "-ErrorAction SilentlyContinue | ForEach-Object Message")
+
+
+def nach_vorn():
+    """Auf diesem Rechner darf ein fremder Prozess kein Fenster nach vorn holen. Dass es sonst vorn liegt, prüft probe.py."""
+    davor = ctypes.create_unicode_buffer(200)
+    user32.GetWindowTextW(user32.GetForegroundWindow(), davor, 200)
+    pyautogui.press("alt")
+    user32.SetForegroundWindow(fenster())
+    time.sleep(0.5)
+    bild("s0-formular")
+    pruefe(user32.GetForegroundWindow() == fenster(), f"Fenster nach vorn geholt, davor war es „{davor.value}“")
 
 
 def lauf(text):
@@ -47,7 +59,7 @@ def main():
     os.startfile(ZIP / "Starten.cmd")
     warte(fenster, "Starten.cmd öffnet das Fenster")
     time.sleep(3)
-    pruefe(user32.GetForegroundWindow() == fenster(), "Das Fenster liegt vorn")
+    nach_vorn()
     pyautogui.write("test@gmx.de", 0.02)
     pyautogui.press("tab")
     pyautogui.write(p.KENNWORT, 0.02)
