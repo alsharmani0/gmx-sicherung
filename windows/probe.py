@@ -128,6 +128,7 @@ def alles_da(server):
 
 
 def main():
+    global ZIEL
     assert os.environ.get("GITHUB_ACTIONS"), "nur in GitHub Actions"
     os.environ.pop("PSModulePath", None)        # kommt von der PowerShell 7 des Ablaufs, auf einem normalen PC fehlt es
     server = nachgebautes_gmx()
@@ -201,7 +202,6 @@ def main():
     warte(lambda: zustand().get("beginn", 0) > vorher, "Täglicher Lauf startet")
     ruhe()
     pruefe(alles_da(server) and zustand()["neu"] == 1 and not fenster(), "Täglicher Lauf holt still die eine neue Mail")
-    global ZIEL
     skript = Path(os.environ["RUNNER_TEMP"]) / "diskpart.txt"
     skript.write_text("select volume S\nassign letter=U\n")
     los("diskpart", "/s", skript)
