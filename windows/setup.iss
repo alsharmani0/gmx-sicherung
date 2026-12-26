@@ -58,10 +58,11 @@ Type: files; Name: "{app}\letzter_erfolg"
 Type: files; Name: "{app}\*.lock"
 Type: dirifempty; Name: "{app}"
 
-; Es gibt nichts auszuwaehlen, also klickt das Setup selbst auf "Installieren".
+; Es gibt nichts auszuwaehlen, also klickt das Setup selbst auf "Installieren". Beim Aktualisieren klickt es
+; auch auf "Weiter", wo es das offene Fenster schliessen will.
 [Code]
 procedure CurPageChanged(Seite: Integer);
 begin
-  if (Seite = wpReady) and not WizardSilent then
+  if ((Seite = wpReady) or (Seite = wpPreparing)) and not WizardSilent then
     PostMessage(WizardForm.NextButton.Handle, $F5, 0, 0);
 end;
