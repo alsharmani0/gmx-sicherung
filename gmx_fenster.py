@@ -108,7 +108,7 @@ class Fenster(tk.Tk):
         """Das Setup und die Windows-Aufgabe öffnen Fenster sonst manchmal hinter den anderen."""
         self.attributes("-topmost", True)
         self.after(500, lambda: self.attributes("-topmost", False))
-        self.focus_force()
+        self.focus_lastfor().focus_force()          # das Eingabefeld, nicht das Fenster
 
     # ------------------------------------------------------------ Bausteine
 
@@ -175,7 +175,7 @@ class Fenster(tk.Tk):
         self.knopf(zeile, "GMX öffnen", lambda: webbrowser.open("https://www.gmx.net/")).pack(side="right")
         self.text(s, "Oben auf die Initialen klicken, dann:\n"
                      "•  E-Mail-Einstellungen > E-Mail empfangen > POP3/IMAP > einschalten\n"
-                     "•  Account verwalten > Login & Sicherheit > App-Passwörter > neu, kopieren").grid(
+                     "•  Account verwalten > Login & Sicherheit > App-Passwörter > anlegen und kopieren").grid(
             columnspan=3, sticky="w", pady=(self.p(4), self.p(14)))
 
         self.text(s, "2  Hier eintragen", 11, BLAU, True).grid(columnspan=3, sticky="w", pady=(0, self.p(4)))
