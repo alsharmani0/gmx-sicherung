@@ -43,8 +43,8 @@ nötig, aus der ZIP-Datei läuft das Programm trotzdem (ab Version 1.1):
 
 Zum Entfernen erst `Entfernen.cmd` starten, dann den Ordner löschen.
 
-Wer das Programm schon mit der Setup-Datei installiert hat, kann Smart App Control wieder einschalten, es läuft weiter.
-Nur zum Aktualisieren und Deinstallieren muss es kurz aus sein.
+Wer Version 1.1 oder neuer mit der Setup-Datei installiert hat, kann Smart App Control danach wieder einschalten, das
+Programm läuft weiter. Nur zum Aktualisieren und Deinstallieren muss es kurz aus sein.
 
 ## Für Entwickler
 
