@@ -45,14 +45,6 @@ Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\gmx_fenster.py"""; Wo
 [UninstallRun]
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\gmx_sicherung.py"" entfernen"; WorkingDir: "{app}"; Flags: waituntilterminated; RunOnceId: "entfernen"
 
-; Es gibt nichts auszuwaehlen, also klickt das Setup selbst auf "Installieren".
-[Code]
-procedure CurPageChanged(Seite: Integer);
-begin
-  if (Seite = wpReady) and not WizardSilent then
-    PostMessage(WizardForm.NextButton.Handle, $F5, 0, 0);
-end;
-
 ; Nur eigene Dateien, einzeln genannt. Nie den ganzen Ordner: Es koennte ja jemand etwas hineingelegt haben.
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\python"
@@ -63,3 +55,11 @@ Type: files; Name: "{app}\zustand.*"
 Type: files; Name: "{app}\letzter_erfolg"
 Type: files; Name: "{app}\*.lock"
 Type: dirifempty; Name: "{app}"
+
+; Es gibt nichts auszuwaehlen, also klickt das Setup selbst auf "Installieren".
+[Code]
+procedure CurPageChanged(Seite: Integer);
+begin
+  if (Seite = wpReady) and not WizardSilent then
+    PostMessage(WizardForm.NextButton.Handle, $F5, 0, 0);
+end;
