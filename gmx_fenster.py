@@ -101,7 +101,14 @@ class Fenster(tk.Tk):
             self.uebersicht()
         else:
             self.formular()
+        self.nach_vorn()
         self.after(100, self.takt)
+
+    def nach_vorn(self):
+        """Das Setup und die Windows-Aufgabe öffnen Fenster sonst manchmal hinter den anderen."""
+        self.attributes("-topmost", True)
+        self.after(500, lambda: self.attributes("-topmost", False))
+        self.focus_force()
 
     # ------------------------------------------------------------ Bausteine
 
@@ -114,6 +121,7 @@ class Fenster(tk.Tk):
         self.seite = tk.Frame(self, bg=WEISS, padx=self.p(24), pady=self.p(18))
         self.seite.pack(fill="both", expand=True)
         self.seite.columnconfigure(1, weight=1)
+        tk.Frame(self.seite, bg=WEISS, width=self.p(400)).grid(columnspan=3)      # hält alle Seiten gleich breit
 
     def text(self, eltern, inhalt, groesse=10, farbe="#202124", fett=False, breite=390):
         return tk.Label(eltern, text=inhalt, bg=WEISS, fg=farbe, justify="left", anchor="w", wraplength=self.p(breite),
@@ -166,8 +174,8 @@ class Fenster(tk.Tk):
         self.text(zeile, "1  Bei GMX anmelden", 11, BLAU, True).pack(side="left")
         self.knopf(zeile, "GMX öffnen", lambda: webbrowser.open("https://www.gmx.net/")).pack(side="right")
         self.text(s, "Oben auf die Initialen klicken, dann:\n"
-                     "•  E-Mail-Einstellungen > POP3/IMAP > einschalten\n"
-                     "•  Account verwalten > Login & Sicherheit > App-Passwörter > neues anlegen und kopieren").grid(
+                     "•  E-Mail-Einstellungen > E-Mail empfangen > POP3/IMAP > einschalten\n"
+                     "•  Account verwalten > Login & Sicherheit > App-Passwörter > neu, kopieren").grid(
             columnspan=3, sticky="w", pady=(self.p(4), self.p(14)))
 
         self.text(s, "2  Hier eintragen", 11, BLAU, True).grid(columnspan=3, sticky="w", pady=(0, self.p(4)))
@@ -179,9 +187,9 @@ class Fenster(tk.Tk):
         self.laufwerk = ttk.Combobox(s, state="readonly", font=(SCHRIFT, 10), width=38)
         self.laufwerk.bind("<<ComboboxSelected>>", lambda _: self.laufwerk.selection_clear())
         self.feld("Laufwerk", self.laufwerk, self.knopf(s, "Anderer Ordner …", self.ordner_waehlen))
-        self.feld("Täglich um", ttk.Combobox(s, textvariable=self.uhrzeit, state="readonly", font=(SCHRIFT, 10),
-                                             values=sorted({f"{h:02d}:00" for h in range(24)} | {self.uhrzeit.get()})))
         if alt:
+            self.feld("Täglich um", ttk.Combobox(s, textvariable=self.uhrzeit, state="readonly", font=(SCHRIFT, 10),
+                                                 values=sorted({f"{h:02d}:00" for h in range(24)} | {self.uhrzeit.get()})))
             self.text(s, "App-Passwort leer lassen, wenn es gleich bleibt.", 9, GRAU).grid(column=1, columnspan=2, sticky="w")
 
         self.meldung = self.text(s, "", farbe=ROT)
@@ -295,10 +303,9 @@ class Fenster(tk.Tk):
         unten = tk.Frame(s, bg=WEISS)
         unten.grid(columnspan=3, sticky="ew")
         self.los = self.knopf(unten, "Jetzt sichern", self.sichern, gross=True)
-        self.los.pack(side="left")
-        self.aendern = self.knopf(unten, "Ändern", self.formular)
-        self.aendern.pack(side="right", padx=(self.p(6), 0))
-        self.knopf(unten, "Mails ansehen", self.mails_oeffnen).pack(side="right", padx=(self.p(30), 0))
+        self.aendern = self.knopf(unten, "Einstellungen", self.formular)
+        self.ansehen = self.knopf(unten, "Mails ansehen", self.mails_oeffnen)
+        self.ansehen.pack(side="right")
         self.gezeigt = None
         self.stand_zeigen()
 
@@ -335,8 +342,12 @@ class Fenster(tk.Tk):
         else:
             self.balken.configure(mode="determinate", value=anteil or 0)
         if vorher is None or vorher[4] != laeuft:
-            for knopf in (self.los, self.aendern):
-                knopf.configure(state="disabled" if laeuft else "normal")
+            if laeuft:                      # dann gibt es nichts zu klicken
+                self.los.pack_forget()
+                self.aendern.pack_forget()
+            else:
+                self.los.pack(side="left")
+                self.aendern.pack(side="right", padx=(self.p(6), 0), before=self.ansehen)
 
     def startfehler(self, text):
         self.gestartet = 0

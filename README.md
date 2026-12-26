@@ -8,7 +8,7 @@ Für Windows 10 und 11. Bei GMX wird nur gelesen, nichts gelöscht oder verschob
 1. **Datei herunterladen und doppelklicken.** Warnt Windows: *Weitere Informationen* > *Trotzdem ausführen*.
    Danach öffnet sich ein Fenster.
 2. **GMX öffnen** anklicken und anmelden. Oben auf die Initialen klicken, dann:
-   - *E-Mail-Einstellungen* > *POP3/IMAP* > einschalten
+   - *E-Mail-Einstellungen* > *E-Mail empfangen* > *POP3/IMAP* > einschalten
    - *Account verwalten* > *Login & Sicherheit* > *App-Passwörter* > neues anlegen und kopieren
 3. **GMX-Adresse und App-Passwort eintragen, Laufwerk auswählen, „Einrichten und sichern“ anklicken.**
 

@@ -140,7 +140,7 @@ class Bedienung(Grundlage):
         self.assertEqual(w.kopf["text"], "Noch nichts gesichert")
         with mock.patch.object(g, "aufgabe_starten"), mock.patch.object(f, "START_FRIST", 0.1):
             w.los.invoke()
-            self.assertEqual((w.kopf["text"], str(w.los["state"])), ("Sicherung startet", "disabled"))
+            self.assertEqual((w.kopf["text"], w.los.winfo_manager()), ("Sicherung startet", ""))
             self.warten(w, lambda: w.kopf["text"] == "Sicherung hat nicht geklappt")
         self.assertIn("nicht gestartet", w.einzelheiten["text"])
         with mock.patch.object(g, "aufgabe_starten", side_effect=g.Abbruch("Windows hat einen Schritt abgelehnt")):

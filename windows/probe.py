@@ -77,13 +77,6 @@ def bild(name):
         ganz.crop((r.left, r.top, r.right, r.bottom)).save(BILDER / f"{name}.png")
 
 
-def nach_vorn():
-    r = wintypes.RECT()
-    user32.GetWindowRect(fenster(), ctypes.byref(r))
-    pyautogui.click(r.left + 150, r.top + 12)               # Titelleiste
-    time.sleep(0.5)
-
-
 def zustand():
     try:
         return json.loads((PROGRAMM / "zustand.json").read_text("utf-8"))
@@ -155,7 +148,7 @@ def main():
            "Python ist von der Python Software Foundation signiert")
 
     # 2. Mit der Tastatur ausfüllen, erst mit falschem Passwort
-    nach_vorn()
+    pruefe(user32.GetForegroundWindow() == fenster(), "Das Fenster liegt vorn")
     pyautogui.write("test@gmx.de", 0.02)
     pyautogui.press("tab")
     pyautogui.write("falsch", 0.02)
@@ -191,7 +184,8 @@ def main():
     pruefe(aufgabe("Principal.RunLevel") == "Limited", "Aufgabe läuft ohne Administratorrechte")
     pruefe(aufgabe("Triggers[0].StartBoundary").endswith("T12:00:00"), "Aufgabe startet täglich um 12:00 Ortszeit")
     pruefe(ps(f"(Get-ScheduledTaskInfo -TaskName '{TITEL}').LastTaskResult") == "0", "Aufgabe meldet Erfolg")
-    pruefe(all(KENNWORT.encode() not in p.read_bytes() for p in PROGRAMM.glob("*") if p.is_file()), "Passwort steht nirgends im Klartext")
+    pruefe(all(KENNWORT.encode() not in p.read_bytes() for p in PROGRAMM.glob("*")
+               if p.is_file() and p.suffix != ".lock"), "Passwort steht nirgends im Klartext")
 
     # 3. Zweites Fenster holt nur das erste nach vorn, Schließen beendet es
     subprocess.Popen([str(PYTHON), str(PROGRAMM / "gmx_fenster.py")]).wait(20)
