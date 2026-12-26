@@ -643,6 +643,18 @@ class Sicherung(unittest.TestCase):
             self.assertEqual(g.main(["sichern"]), 2)
         self.assertEqual(len(list(neu.rglob("*.eml"))), 5)
 
+    def test_laufwerk_hat_einen_anderen_buchstaben(self):
+        self.assertEqual(g.ziel_finden(self.einstellungen), str(self.ziel))
+        e, f = (self.ziel.parent.with_name(b) for b in "EF")
+        neu, fremd = (w.joinpath(*self.ziel.parts[1:]) for w in (e, f))
+        neu.parent.mkdir(parents=True)
+        self.ziel.rename(neu)
+        (fremd / "_verwaltung").mkdir(parents=True)     # gleicher Pfad, aber eine andere Sicherung
+        (fremd / "_verwaltung" / "sicherung.json").write_text('{"kennung": "fremd"}', "utf-8")
+        with mock.patch.object(g, "laufwerksbuchstaben", lambda: [str(f), str(e)]):
+            self.assertEqual(g.ziel_finden(self.einstellungen), str(neu))
+        self.assertEqual(g.ziel_finden(self.einstellungen), str(self.ziel))
+
     def test_fat32_wird_abgelehnt(self):
         with mock.patch.object(g, "laufwerk_ansehen", lambda w: g._Laufwerk(w, "Stick", "FAT32", 10**10)), \
                 self.assertRaisesRegex(g.ZielFehler, "FAT32"):

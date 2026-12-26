@@ -995,6 +995,17 @@ def ziel_pruefen(ziel, adresse):
     return None
 
 
+def ziel_finden(einstellungen):
+    """Windows gibt einem USB-Laufwerk manchmal einen anderen Buchstaben. Die Kennung verrät, welches es ist."""
+    ziel = Path(einstellungen["ziel"])
+    for wurzel in (ziel.anchor, *laufwerksbuchstaben()):
+        kandidat = Path(wurzel, *ziel.parts[1:])
+        with contextlib.suppress(ZielFehler):
+            Ablage(kandidat, einstellungen["kennung"]).pruefen()
+            return str(kandidat)
+    return str(ziel)
+
+
 def ziel_anlegen(ziel, adresse):
     kennung = ziel_pruefen(ziel, adresse)
     if kennung is None:
@@ -1045,6 +1056,7 @@ def befehl_sichern(automatisch):
         with sperre("laeuft.lock", "Es läuft schon eine Sicherung."), herzschlag(), wach():
             if automatisch:       # Nach dem Aufwachen braucht ein Netzlaufwerk manchmal etwas.
                 for _ in range(5):
+                    einstellungen["ziel"] = ziel_finden(einstellungen)
                     try:
                         Ablage(einstellungen["ziel"], einstellungen["kennung"]).pruefen()
                         break

@@ -162,6 +162,7 @@ def main():
     pyautogui.press("down", wurzeln.index("S:\\"), 0.1)
     pyautogui.press("enter")
     time.sleep(0.5)
+    bild("3-ausgefuellt")
     pyautogui.press("enter")
     time.sleep(5)
     bild("4-falsches-passwort")
@@ -200,6 +201,17 @@ def main():
     warte(lambda: zustand().get("beginn", 0) > vorher, "Täglicher Lauf startet")
     ruhe()
     pruefe(alles_da(server) and zustand()["neu"] == 1 and not fenster(), "Täglicher Lauf holt still die eine neue Mail")
+    global ZIEL
+    skript = Path(os.environ["RUNNER_TEMP"]) / "diskpart.txt"
+    skript.write_text("select volume S\nassign letter=U\n")
+    los("diskpart", "/s", skript)
+    ZIEL = Path("U:/GMX-Mails")
+    server.ordner["INBOX"]["mails"][10000] = mail("Neu auf U:")
+    vorher = zustand()["beginn"]
+    ps(f"Start-ScheduledTask -TaskName '{TITEL}'")
+    warte(lambda: zustand().get("beginn", 0) > vorher, "Täglicher Lauf startet")
+    ruhe()
+    pruefe(alles_da(server) and zustand()["neu"] == 1, "Laufwerk wird auch unter einem anderen Buchstaben gefunden")
     server.kennwort = "geaendert"
     os.utime(PROGRAMM / "letzter_erfolg", (time.time() - 5 * 86400,) * 2)
     ps(f"Start-ScheduledTask -TaskName '{TITEL}'")

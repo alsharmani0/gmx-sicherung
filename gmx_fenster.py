@@ -362,7 +362,7 @@ class Fenster(tk.Tk):
         self.im_hintergrund(g.aufgabe_starten, lambda _, fehler: self.startfehler(fehler) if fehler else None)
 
     def mails_oeffnen(self):
-        ordner = Path(self.einstellungen["ziel"])
+        ordner = Path(g.ziel_finden(self.einstellungen))
         try:
             os.startfile(ordner / "Mails" if (ordner / "Mails").exists() else ordner)
         except (AttributeError, OSError):
