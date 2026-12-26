@@ -438,7 +438,7 @@ class Sicherung(unittest.TestCase):
         self.lauf()
         pfad = self.ziel / self.mails()[2]
         pfad.write_bytes(MIT_ANHANG.replace(b"AAECAwQF", b"BAECAwQF"))
-        (self.ziel / "_verwaltung" / "nachgelesen").unlink()
+        (self.ziel / "_verwaltung" / "geprueft").unlink()
         with mock.patch.object(g, "PRUEFTAGE", 1):
             self.assertTrue(self.lauf())
         self.assertEqual(pfad.read_bytes(), MIT_ANHANG)
@@ -454,7 +454,7 @@ class Sicherung(unittest.TestCase):
             if str(nach).endswith(".defekt"):
                 raise PermissionError(13, "belegt")
             echt(von, nach)
-        (self.ziel / "_verwaltung" / "nachgelesen").unlink()
+        (self.ziel / "_verwaltung" / "geprueft").unlink()
         with mock.patch.object(g, "PRUEFTAGE", 1), mock.patch.object(g.os, "replace", gesperrt):
             self.assertTrue(self.lauf())
         self.assertEqual([p.read_bytes() for p in self.ziel.rglob("*Tür*")].count(MIT_ANHANG), 1)
@@ -471,7 +471,7 @@ class Sicherung(unittest.TestCase):
             if str(nach).endswith(".defekt"):
                 raise PermissionError(13, "belegt")
             echt(von, nach)
-        (self.ziel / "_verwaltung" / "nachgelesen").unlink()
+        (self.ziel / "_verwaltung" / "geprueft").unlink()
         with mock.patch.object(g, "PRUEFTAGE", 1), mock.patch.object(g.os, "replace", gesperrt):
             for _ in range(2):
                 self.lauf()
@@ -483,7 +483,7 @@ class Sicherung(unittest.TestCase):
 
     def test_versaeumte_prueftage_werden_nachgeholt(self):
         self.lauf()
-        (self.ziel / "_verwaltung" / "nachgelesen").write_text(str(g.dt.date.today().toordinal() - 40))
+        (self.ziel / "_verwaltung" / "geprueft").write_text(str(g.dt.date.today().toordinal() - 40))
         gelesen = []
         echt = g.Ablage._heil
         with mock.patch.object(g.Ablage, "_heil", lambda a, e: gelesen.append(e["datei"]) or echt(a, e)):
@@ -494,7 +494,7 @@ class Sicherung(unittest.TestCase):
 
     def test_nicht_lesbare_datei_ist_ein_fehler(self):
         self.lauf()
-        (self.ziel / "_verwaltung" / "nachgelesen").unlink()
+        (self.ziel / "_verwaltung" / "geprueft").unlink()
         with mock.patch.object(g, "PRUEFTAGE", 1), mock.patch.object(g.Ablage, "_heil", side_effect=OSError(5, "E/A-Fehler")):
             self.assertFalse(self.lauf())
         self.assertIn("5 gesicherte Dateien ließen sich nicht nachlesen", self.bericht())
@@ -544,6 +544,19 @@ class Sicherung(unittest.TestCase):
         next((self.ziel / "Mails" / "Posteingang").rglob("*Dritte*.eml")).unlink()
         self.assertTrue(self.lauf())
         self.assertEqual(g.zustand["verloren"], 0)
+        self.server.ordner["Leer"]["mails"].clear()
+        rest = next((self.ziel / "Mails" / "Leer").rglob("*.eml"))
+        rest.write_bytes(bytes(rest.stat().st_size))                   # auch die zweite Kopie taugt nichts
+        self.lauf()
+        self.assertEqual(g.zustand["verloren"], 1)
+
+    def test_nach_version_1_0_wird_einmal_alles_nachgelesen(self):
+        self.lauf()
+        (self.ziel / "_verwaltung" / "geprueft").rename(self.ziel / "_verwaltung" / "nachgelesen")
+        pfad = self.ziel / self.mails()[2]
+        pfad.write_bytes(bytes(len(MIT_ANHANG)))
+        self.assertTrue(self.lauf())
+        self.assertEqual(pfad.read_bytes(), MIT_ANHANG)
 
     def test_abgeschnittene_mail(self):
         self.server.gekuerzt = {2: len(MIT_ANHANG) // 2}
@@ -588,6 +601,21 @@ class Sicherung(unittest.TestCase):
         self.assertEqual((len(self.mails()), g.zustand["gesamt"], g.zustand["neu"]), (6, 6, 0))
         stand = [json.loads(z) for z in (self.ziel / "_verwaltung" / "stand.jsonl").read_text("utf-8").splitlines()]
         self.assertEqual(len({e["datei"] for e in stand if e["gueltig"] == 70}), 4)
+
+    def test_zwei_gleiche_mails_und_eine_hat_ihre_alte_nummer(self):
+        self.server.ordner["INBOX"] = {"gueltig": 7, "mails": {2: mail()}}
+        self.lauf()
+        self.server.ordner["INBOX"] = {"gueltig": 70, "mails": {1: mail(), 2: mail()}}
+        self.assertTrue(self.lauf())
+        self.assertEqual(sum(p.read_bytes() == mail() for p in self.ziel.rglob("*.eml")), 2)
+
+    def test_kurze_mail_war_doch_vollstaendig(self):
+        kurz = MIT_ANHANG[:len(MIT_ANHANG) // 2]
+        self.server.gekuerzt = {2: len(kurz)}
+        self.assertFalse(self.lauf())
+        self.server.gekuerzt = {}
+        self.server.ordner["INBOX"] = {"gueltig": 70, "mails": {2: kurz}}
+        self.assertTrue(self.lauf(), self.bericht())
 
     def test_ordnerliste_reisst_ab(self):
         self.lauf()
@@ -769,10 +797,7 @@ class Sicherung(unittest.TestCase):
                 mock.patch.object(g, "powershell"), mock.patch.object(g, "aufgabe_gehoert_anderen", lambda: False):
             with redirect_stdout(io.StringIO()) as ausgabe:
                 self.assertEqual(g.main(["entfernen"]), 0)
-            self.assertIn("kann jetzt gelöscht werden", ausgabe.getvalue())
-            with redirect_stdout(io.StringIO()) as ausgabe, mock.patch.object(g, "__file__", str(neu.parent / "gmx.py")):
-                self.assertEqual(g.main(["entfernen"]), 0)
-            self.assertIn("Bitte NICHT löschen", ausgabe.getvalue())
+            self.assertIn("keine Mails darin liegen", ausgabe.getvalue())
             self.assertEqual(g.main(["sichern"]), 2)
         self.assertEqual(len(list(neu.rglob("*.eml"))), 5)
 

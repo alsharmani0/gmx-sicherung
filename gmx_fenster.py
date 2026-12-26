@@ -267,6 +267,8 @@ class Fenster(tk.Tk):
             self.melden("" if bisher else fehlt, GRAU)
 
     def ordner_waehlen(self):
+        if self.beschaeftigt:
+            return
         gewaehlt = filedialog.askdirectory(parent=self, title="Wohin sollen die Mails?", mustexist=True)
         if not gewaehlt:
             return
@@ -293,6 +295,8 @@ class Fenster(tk.Tk):
         self.meldung.configure(text=text, fg=farbe)
 
     def einrichten(self):
+        if self.beschaeftigt:
+            return
         ziel = self.auswahl.get(self.laufwerk.get())
         kennwort = self.kennwort.get()
         if not self.adresse.get().strip():
@@ -438,8 +442,9 @@ def main():
         fenster = ctypes.windll.user32.FindWindowW("TkTopLevel", TITEL)
         ctypes.windll.user32.ShowWindow(fenster, 9)             # 9 = wiederherstellen
         ctypes.windll.user32.SetForegroundWindow(fenster)
-        with contextlib.suppress(g.Abbruch):        # das offene Fenster kann noch von der ZIP-Fassung sein
-            g.aufgabe_pflegen(g.einstellungen_laden()["uhrzeit"])
+        if Path(__file__).resolve().parent == g.PROGRAMM.resolve():       # Setup-Fassung, das offene Fenster kann von der ZIP sein
+            with contextlib.suppress(g.Abbruch):
+                g.aufgabe_pflegen(g.einstellungen_laden()["uhrzeit"])
     return 0
 
 

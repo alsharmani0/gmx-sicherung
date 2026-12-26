@@ -25,6 +25,7 @@ Mehr ist nicht zu tun. Steht im Fenster „Alles gesichert“, ist alles fertig.
   eine Liste für Excel, `Letzter-Lauf.txt` der letzte Bericht.
 - Das Laufwerk braucht NTFS oder exFAT, nicht FAT32.
 - Was bei GMX gelöscht wird, bleibt in der Sicherung.
+- Anderes Laufwerk: im Fenster unter *Einstellungen* auswählen. Es lädt dann alles neu, von Hand kopieren ist nicht nötig.
 - Die Mails liegen unverschlüsselt auf dem Laufwerk. Das App-Passwort speichert Windows verschlüsselt, nur für dieses
   Windows-Konto.
 - Das ist eine Sicherungskopie, kein Archiv nach den Regeln des Finanzamts (GoBD).
@@ -41,7 +42,7 @@ nötig, aus der ZIP-Datei läuft das Programm trotzdem (ab Version 1.1):
 2. Erst dann: Rechtsklick > *Alle extrahieren*. Den Ordner dorthin legen, wo er bleiben kann, und später nicht verschieben.
 3. Darin `Starten.cmd` doppelklicken. So öffnet sich das Fenster auch später wieder.
 
-Zum Entfernen `Entfernen.cmd` starten. Dort steht dann, ob der Ordner gelöscht werden kann.
+Zum Entfernen erst `Entfernen.cmd` starten, dann den Ordner löschen. Vorher nachsehen, dass keine Mails darin liegen.
 
 Wer Version 1.1 oder neuer mit der Setup-Datei installiert hat, kann Smart App Control danach wieder einschalten, das
 Programm läuft weiter. Nur zum Aktualisieren und Deinstallieren muss es kurz aus sein. Auf älteren Ständen von Windows 11

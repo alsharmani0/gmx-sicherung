@@ -494,12 +494,13 @@ class Ablage:
             raise ZielFehler(f"Der Sicherungsordner ist nicht lesbar: {fehler}") from fehler
 
     def _nachlesen(self):
-        """Liest täglich ein Dreißigstel der Dateien ganz nach und holt versäumte Tage auf."""
-        merker, heute = self.verwaltung / "nachgelesen", dt.date.today().toordinal()
+        """Liest täglich ein Dreißigstel der Dateien ganz nach und holt versäumte Tage auf. Ohne Merker, also nach dem
+        Wechsel von Version 1.0 oder auf ein kopiertes Laufwerk, liest es einmal alles nach."""
+        merker, heute = self.verwaltung / "geprueft", dt.date.today().toordinal()
         try:
             zuletzt = int(merker.read_text("ascii"))
         except (OSError, ValueError):
-            zuletzt = heute - 1
+            zuletzt = heute - PRUEFTAGE
         gruppen = {tag % PRUEFTAGE for tag in range(max(zuletzt, heute - PRUEFTAGE) + 1, heute + 1)}
         for eintrag in {e["datei"]: e for e in self.stand.values()}.values():
             if int(eintrag["sha256"][:8], 16) % PRUEFTAGE not in gruppen or not self._datei_da(eintrag):
@@ -573,12 +574,13 @@ class Ablage:
                         if (e["datei"] == alt.get("datei") or (ordner, gueltig, e["datei"]) not in self.vergeben)
                         and self._brauchbar(e)), None)
         if bekannt:
-            eintrag = {**bekannt, **eintrag}
+            eintrag = {**bekannt, "kurz": 0, **eintrag}
         else:
             if alt:                                          # Datei fehlt oder ist beschädigt
                 self._aussondern(alt)
             angaben, datum, absender = self._angaben(inhalt, eingang)
-            pfad = self._schreiben(self._pfad(ordner, trenner, uid, datum, absender, angaben["betreff"]), inhalt, summe)
+            pfad = self._schreiben(self._pfad(ordner, trenner, uid, datum, absender, angaben["betreff"]), inhalt, summe,
+                                   lambda p: (ordner, gueltig, p.relative_to(self.ziel).as_posix()) in self.vergeben)
             with contextlib.suppress(OSError, OverflowError, ValueError):
                 os.utime(pfad, (datum.timestamp(),) * 2)
             eintrag.update(angaben, datei=pfad.relative_to(self.ziel).as_posix())
@@ -625,14 +627,14 @@ class Ablage:
                         max(0, min(97, laenge - len(kopf) - len(ende) - 4)))
         return verzeichnis / (kopf + mitte.rstrip(" ._") + ende + ".eml")
 
-    def _schreiben(self, pfad, inhalt, summe):
+    def _schreiben(self, pfad, inhalt, summe, vergeben):
         """Schreibt erst eine .teil-Datei. So gibt es nie eine halbe .eml-Datei."""
         self._kennung_pruefen()
         try:
             pfad.parent.mkdir(parents=True, exist_ok=True)
             frei, nr = pfad, 1
             while frei.exists():
-                if hashlib.sha256(frei.read_bytes()).hexdigest() == summe:
+                if hashlib.sha256(frei.read_bytes()).hexdigest() == summe and not vergeben(frei):
                     return frei
                 nr += 1
                 frei = pfad.with_name(f"{pfad.stem}_{nr}.eml")
@@ -691,8 +693,8 @@ class Ablage:
             log.warning("Uebersicht.csv nicht erneuert: %s", fehler)
             erneuert = False
         # Verloren ist eine Mail nur, wenn auch keine andere Datei denselben Inhalt hat, etwa nach dem Verschieben.
-        da = {e["sha256"] for e in eintraege}
-        verloren = sum(e["sha256"] not in da for e in alle)
+        da = {e["sha256"]: e for e in eintraege}
+        verloren = sum(not self._datei_da(e) and not (e["sha256"] in da and self._brauchbar(da[e["sha256"]])) for e in alle)
         return len(eintraege), verloren, erneuert
 
     def bericht(self, text):
@@ -1128,8 +1130,8 @@ def ziel_anlegen(ziel, adresse, behalten=None):
         kennung, marke = uuid.uuid4().hex, Ablage(ziel, "").marke
         try:
             marke.parent.mkdir(parents=True, exist_ok=True)
-            if vorhanden:
-                ersetzen(marke.with_name("nachgelesen"), str(dt.date.today().toordinal() - PRUEFTAGE).encode("ascii"))
+            with contextlib.suppress(FileNotFoundError):
+                marke.with_name("geprueft").unlink()
             ersetzen(marke, json.dumps({"adresse": adresse, "kennung": kennung}).encode("utf-8"))
         except OSError as fehler:
             raise ZielFehler(f"Der Ordner {ziel} ließ sich nicht anlegen: {fehler}") from fehler
@@ -1249,9 +1251,7 @@ def nachsehen():
 
 
 def entfernen():
-    hier = Path(__file__).resolve().parent
-    ordner = ("ACHTUNG: In diesem Ordner liegen auch gesicherte Mails. Bitte NICHT löschen." if any(hier.rglob("sicherung.json"))
-              else "Dieser Ordner kann jetzt gelöscht werden.")
+    ordner = "Der Ordner mit diesem Programm kann jetzt weg. Vorher bitte nachsehen, dass keine Mails darin liegen."
     if WINDOWS and aufgabe_gehoert_anderen():
         print(f"Die Sicherung gehört inzwischen zu einer anderen Installation und läuft weiter.\n{ordner}")
         return 0
