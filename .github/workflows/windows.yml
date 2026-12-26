@@ -59,6 +59,7 @@ jobs:
           path: ausgabe/
 
   probe:
+    name: probe ${{ matrix.name }}
     needs: bauen
     runs-on: windows-latest
     timeout-minutes: 15

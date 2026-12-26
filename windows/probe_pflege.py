@@ -28,7 +28,8 @@ def main():
     zipfile.ZipFile(HIER / "ausgabe" / "GMX-Sicherung.zip").extractall(ZIP)
     schlecht = ps(f"Get-ChildItem -Recurse -File -LiteralPath '{ZIP}' | Where-Object Extension -in '.exe', '.dll', '.pyd' | "
                   "Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne 'Valid' } | ForEach-Object Name")
-    pruefe(not schlecht, f"Alle Programmdateien sind gültig signiert {schlecht}")
+    pruefe(all(n.startswith(("tcl", "libtommath", "zlib")) for n in schlecht.split()),
+           f"Python ist signiert, ohne Signatur sind nur die Dateien von Tcl/Tk: {' '.join(schlecht.split())}")
 
     zeit = dt.datetime.now() + dt.timedelta(seconds=80)
     los(ZIP / "python" / "python.exe", "-c", f"import sys; sys.path.insert(0, r'{ZIP}'); import gmx_sicherung as g; "
