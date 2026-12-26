@@ -60,9 +60,10 @@ def lage(stand, einstellungen, erfolg=None):
         return ROT, "Sicherung hat nicht geklappt", f"{stand['fehler']}\n\nLetzter Versuch {wann}.{zuletzt}", None, False
     mails = f"{zahl(stand.get('gesamt', 0))} Mails liegen auf dem Laufwerk"
     if stand.get("probleme"):
+        bericht = " Einzelheiten stehen in Letzter-Lauf.txt." if stand.get("bericht", True) else ""
         return (ROT, "Nicht alles gesichert",
-                f"{mails}, aber {zahl(stand['probleme'])}-mal gab es ein Problem. Der nächste Lauf versucht es wieder. "
-                f"Einzelheiten stehen in Letzter-Lauf.txt.\n\nLetzter Versuch {wann}.{zuletzt}", None, False)
+                f"{mails}, aber {zahl(stand['probleme'])}-mal gab es ein Problem. Der nächste Lauf versucht es wieder."
+                f"{bericht}\n\nLetzter Versuch {wann}.{zuletzt}", None, False)
     text = f"{mails}, {zahl(stand.get('neu', 0))} davon neu.\nZuletzt geprüft {wann}."
     if not stand.get("bericht", True):
         text += "\nLetzter-Lauf.txt ist nicht auf dem neuesten Stand. Ist die Datei gerade offen?"
@@ -164,7 +165,7 @@ class Fenster(tk.Tk):
         self.neue_seite()
         self.seite_name = "formular"
         s, alt = self.seite, self.einstellungen or {}
-        self.auswahl, self.eigener, self.gesucht = {}, None, 0
+        self.auswahl, self.eigener, self.bisher, self.gesucht = {}, None, None, 0
 
         self.text(s, "GMX-Mails sichern", 18, fett=True).grid(columnspan=3, sticky="w")
         self.text(s, "Speichert alle Mails auf dem Laufwerk. Bei GMX wird nichts gelöscht.", farbe=GRAU).grid(
@@ -236,6 +237,9 @@ class Fenster(tk.Tk):
 
     def laufwerke_zeigen(self, liste, bisher):
         gewaehlt = self.auswahl.get(self.laufwerk.get())
+        if gewaehlt == self.bisher:           # nicht selbst ausgewählt, folgt also dem Laufwerk
+            gewaehlt = None
+        self.bisher = bisher
         self.auswahl = {pfad: pfad for pfad in (bisher, self.eigener) if pfad}
         for l in sorted((l for l in liste if l.frei is not None), key=lambda l: l.system):
             ziel = str(Path(l.wurzel) / ORDNER)
@@ -258,6 +262,8 @@ class Fenster(tk.Tk):
         if not gewaehlt:
             return
 
+        self.los.configure(state="disabled")
+
         def pruefen():
             ziel = Path(gewaehlt)
             with contextlib.suppress(OSError):
@@ -266,7 +272,8 @@ class Fenster(tk.Tk):
             return str(ziel)
 
         def danach(ziel, _):
-            if self.seite_name == "formular" and ziel:
+            if self.seite_name == "formular":
+                self.los.configure(state="normal")
                 self.eigener = ziel
                 self.auswahl[ziel] = ziel
                 self.laufwerk["values"] = list(self.auswahl)
@@ -288,7 +295,8 @@ class Fenster(tk.Tk):
         for knopf in (self.los, self.zurueck):
             knopf.configure(state="disabled")
         self.melden("Einen Moment …", GRAU)
-        angaben = self.adresse.get(), ziel, kennwort, self.uhrzeit.get()
+        angaben = (self.adresse.get(), ziel, kennwort, self.uhrzeit.get(),
+                   self.einstellungen["kennung"] if ziel == self.bisher else None)
 
         def arbeit():
             g.einrichten(*angaben, melden=lambda text: self.post.put(lambda: self.melden(f"{text} …", GRAU)))

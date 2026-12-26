@@ -822,7 +822,7 @@ def herzschlag(kennung):
 
     alt = zustand_lesen() or {}
     zustand.clear()
-    zustand.update(verloren=alt.get("verloren", 0) if alt.get("kennung") == kennung else 0)
+    zustand.update(verloren=0, verlust_gemeldet=alt.get("verlust_gemeldet", 0) if alt.get("kennung") == kennung else 0)
     zustand.update(kennung=kennung, laeuft=True, beginn=time.time(), schritt="Sicherung startet")
     faden = threading.Thread(target=schlagen, daemon=True)
     faden.start()
@@ -923,11 +923,20 @@ def _aktion():
 
 
 def aufgabe_pflegen(uhrzeit):
-    """Legt die Aufgabe neu an, wenn sie fehlt, abgeschaltet ist oder auf ein altes Programm zeigt."""
+    """Legt die Aufgabe neu an, wenn sie fehlt, abgeschaltet ist, anders eingestellt oder auf ein altes Programm zeigt."""
     if powershell("$a = Get-ScheduledTask | Where-Object TaskName -eq $env:GMX_NAME; "
                   "if ($a -and $a.State -ne 'Disabled' -and $a.Actions[0].Execute -eq $env:GMX_PY "
-                  "-and $a.Actions[0].Arguments -eq $env:GMX_ARG) { 'gut' }", **_aktion()) != "gut":
+                  "-and $a.Actions[0].Arguments -eq $env:GMX_ARG -and $a.Triggers[0].Enabled "
+                  "-and $a.Triggers[0].DaysInterval -eq 1 "
+                  "-and ([datetime]$a.Triggers[0].StartBoundary).ToString('HH:mm') -eq $env:GMX_ZEIT) { 'gut' }",
+                  GMX_ZEIT=uhrzeit, **_aktion()) != "gut":
         aufgabe_anlegen(uhrzeit)
+
+
+def aufgabe_gehoert_anderen():
+    """Nach dem Wechsel von der ZIP- zur Setup-Fassung darf das alte Entfernen.cmd nichts mehr anfassen."""
+    return powershell("$a = Get-ScheduledTask | Where-Object TaskName -eq $env:GMX_NAME; "
+                      "if ($a -and $a.Actions[0].Arguments -ne $env:GMX_ARG) { 'anders' }", **_aktion()) == "anders"
 
 
 def aufgabe_anlegen(uhrzeit):
@@ -1053,15 +1062,19 @@ def einstellungen_laden():
         raise Abbruch("Die Sicherung ist nicht eingerichtet.") from fehler
 
 
-def einrichten(adresse, ziel, kennwort, uhrzeit="12:00", melden=lambda text: None):
-    """Prüft erst alles, speichert es dann und legt die tägliche Aufgabe an. Leeres Kennwort: das alte bleibt."""
+def einrichten(adresse, ziel, kennwort, uhrzeit="12:00", bisher=None, melden=lambda text: None):
+    """Prüft erst alles, speichert es dann und legt die tägliche Aufgabe an. Leeres Kennwort: das alte bleibt.
+
+    `bisher` ist die Kennung, die im Ziel schon liegen muss, wenn es nicht neu ausgewählt wurde.
+    """
     adresse, ziel = adresse.strip().lower(), Path(ziel)
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[a-z]+", adresse):
         raise Abbruch("Bitte die ganze GMX-Adresse eingeben.")
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", uhrzeit):
         raise Abbruch("Bitte die Uhrzeit so angeben: 12:00")
     with sperre("laeuft.lock", "Gerade läuft eine Sicherung. Bitte warten, bis sie fertig ist."):
-        ziel_pruefen(ziel, adresse)
+        if ziel_pruefen(ziel, adresse) != bisher and bisher:
+            raise ZielFehler("Das Laufwerk wurde gewechselt. Bitte noch einmal auswählen.")
         melden("Anmeldung bei GMX")
         kennwort = kennwort.strip() or kennwort_laden()
         postfach = Postfach(adresse, kennwort, geduldig=False)
@@ -1079,13 +1092,12 @@ def einrichten(adresse, ziel, kennwort, uhrzeit="12:00", melden=lambda text: Non
 
 
 def befehl_sichern(automatisch):
-    kennung = None
+    kennung, vollstaendig, verlust = None, False, False
     try:
         with sperre("laeuft.lock", "Es läuft schon eine Sicherung."):
             einstellungen = einstellungen_laden()
             kennung = einstellungen["kennung"]
             with herzschlag(kennung), wach():
-                vorher_verloren = zustand["verloren"]
                 if automatisch:       # Nach dem Aufwachen braucht ein Netzlaufwerk manchmal etwas.
                     for _ in range(LAUFWERK_SUCHEN):
                         gefunden = ziel_finden(einstellungen)
@@ -1095,17 +1107,24 @@ def befehl_sichern(automatisch):
                         zustand.update(schritt=f"Das Laufwerk mit {einstellungen['ziel']} ist nicht da. Bitte anschließen, "
                                                "dann geht es von selbst weiter.")
                         time.sleep(10)
-                vollstaendig = sichern(einstellungen, kennwort_laden())
+                try:
+                    vollstaendig = sichern(einstellungen, kennwort_laden())
+                finally:              # Verlorene Mails sofort melden, aber nicht jeden Tag wieder
+                    if automatisch and "gesamt" in zustand:
+                        verlust = zustand["verloren"] > zustand["verlust_gemeldet"]
+                        zustand["verlust_gemeldet"] = zustand["verloren"]
                 if vollstaendig:
                     with contextlib.suppress(OSError):
                         ersetzen(PROGRAMM / "letzter_erfolg", kennung.encode("ascii"))
-        if automatisch and zustand["verloren"] > vorher_verloren:
-            fenster_zeigen()          # sofort, aber nicht jeden Tag wieder
+        if verlust:
+            fenster_zeigen()
         elif automatisch and not vollstaendig:
             warnen(kennung)
         return 0 if vollstaendig else 1
     except Exception as fehler:
-        if automatisch and not isinstance(fehler, LaeuftSchon):
+        if verlust:
+            fenster_zeigen()
+        elif automatisch and not isinstance(fehler, LaeuftSchon):
             warnen(kennung)
         raise
 
@@ -1141,6 +1160,10 @@ def nachsehen():
 
 
 def entfernen():
+    if WINDOWS and aufgabe_gehoert_anderen():
+        print("Die Sicherung gehört inzwischen zu einer anderen Installation und läuft weiter.\n"
+              "Dieser Ordner kann einfach gelöscht werden.")
+        return 0
     for name in ("zugang.bin", "einstellungen.json"):
         with contextlib.suppress(FileNotFoundError):
             (PROGRAMM / name).unlink()
@@ -1148,7 +1171,8 @@ def entfernen():
         aufgabe_entfernen()
         # Offenes Fenster und Autostart beenden, sonst bleiben Dateien liegen.
         powershell("Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $env:GMX_ICH -and $_.ExecutablePath "
-                   "-and [IO.Path]::GetDirectoryName($_.ExecutablePath) -eq $env:GMX_DIR } | "
+                   "-and [IO.Path]::GetDirectoryName($_.ExecutablePath) -eq $env:GMX_DIR "
+                   "-and $_.CommandLine -match 'gmx_(fenster|sicherung)\\.py' } | "
                    "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
                    GMX_ICH=str(os.getpid()), GMX_DIR=str(Path(sys.executable).parent))
     print("Aufgabe und Zugang sind gelöscht. Die gesicherten Mails liegen weiter auf dem Laufwerk.\n"

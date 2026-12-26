@@ -157,6 +157,11 @@ class Bedienung(Grundlage):
         w.los.invoke()
         self.assertIn("Laufwerk auswählen", w.meldung["text"])
         self.assertFalse(self.ziel.exists())
+        self.ziel.with_name("abgezogen").rename(self.ziel)            # richtiges Laufwerk wieder da: von selbst gewählt
+        self.warten(w, lambda: w.laufwerk.get() == str(self.ziel))
+        with mock.patch.object(g, "ziel_finden", lambda _: str(self.ziel.with_name("F"))):      # jetzt anderer Buchstabe
+            self.warten(w, lambda: w.laufwerk.get() == str(self.ziel.with_name("F")))
+        self.ziel.rename(self.ziel.with_name("abgezogen"))
         w.zurueck.invoke()
         w.los.invoke()
         self.warten(w, lambda: w.kopf["text"] == "Sicherung hat nicht geklappt")

@@ -42,7 +42,13 @@ def main():
     subprocess.Popen([str(setup)])
     warte(fenster, "Setup-Datei nach der ZIP-Fassung öffnet das Fenster", 40)
     warte(lambda: aufgabe("Actions[0].Execute").lower() == str(PYTHON).lower(), "Aufgabe zeigt von selbst auf das neue Programm")
+    los(ZIP / "python" / "python.exe", ZIP / "gmx_sicherung.py", "entfernen")
+    pruefe((PROGRAMM / "einstellungen.json").exists() and bool(fenster()), "Altes Entfernen lässt die neue Fassung in Ruhe")
     shutil.rmtree(ZIP)
+    ps(f"$a = Get-ScheduledTask -TaskName '{g.AUFGABE}'; $a.Triggers[0].Enabled = $false; $a | Set-ScheduledTask | Out-Null")
+    los(PROGRAMM / "python" / "python.exe", "-c", f"import sys; sys.path.insert(0, r'{PROGRAMM}'); import gmx_sicherung as g; "
+        "g.aufgabe_pflegen(g.einstellungen_laden()['uhrzeit'])")
+    pruefe(aufgabe("Triggers[0].Enabled") == "True", "Abgeschalteter Auslöser wird repariert")
     server.ordner["INBOX"]["mails"][9999] = mail("Nach dem Wechsel")
     vorher = zustand()["beginn"]
     ps(f"Start-ScheduledTask -TaskName '{g.AUFGABE}'")

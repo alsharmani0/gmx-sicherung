@@ -641,7 +641,8 @@ class Sicherung(unittest.TestCase):
         for datei in (*self.programm.iterdir(), *neu.rglob("*")):
             if datei.is_file():
                 self.assertNotIn(KENNWORT.encode(), datei.read_bytes(), datei)
-        with redirect_stdout(io.StringIO()), mock.patch.object(g, "aufgabe_entfernen"):
+        with redirect_stdout(io.StringIO()), mock.patch.object(g, "aufgabe_entfernen"), \
+                mock.patch.object(g, "powershell"), mock.patch.object(g, "aufgabe_gehoert_anderen", lambda: False):
             self.assertEqual(g.main(["entfernen"]), 0)
             self.assertEqual(g.main(["sichern"]), 2)
         self.assertEqual(len(list(neu.rglob("*.eml"))), 5)
@@ -670,6 +671,14 @@ class Sicherung(unittest.TestCase):
             g.befehl_sichern(True)
             fenster.assert_called_once()
             self.assertEqual(self.zustand()["verloren"], 1)
+            next(self.ziel.rglob("*Entwurf*.eml")).unlink()            # fällt auf, während GMX nicht erreichbar ist
+            del self.server.ordner["Entw&APw-rfe"]["mails"][1]
+            with mock.patch.object(g.Postfach, "verbinden", side_effect=g.Abbruch("GMX ist nicht erreichbar.")), \
+                    self.assertRaises(g.Abbruch):
+                g.befehl_sichern(True)
+            self.assertEqual(fenster.call_count, 2)
+            g.befehl_sichern(True)
+            self.assertEqual(fenster.call_count, 2)
 
     def test_einrichten_scheitert_ohne_spuren(self):
         self.einrichten(ADRESSE, self.ziel)
@@ -679,7 +688,10 @@ class Sicherung(unittest.TestCase):
             g.einrichten(ADRESSE, neu, KENNWORT)
         with g.sperre("laeuft.lock", ""), self.assertRaises(g.LaeuftSchon):
             self.einrichten(ADRESSE, neu)
+        with self.assertRaisesRegex(g.ZielFehler, "gewechselt"):          # im letzten Moment ein fremder Stick
+            self.einrichten(ADRESSE, neu.with_name("Stick"), bisher=self.einstellungen["kennung"])
         self.assertEqual((self.programm / "einstellungen.json").read_bytes(), vorher)
+        self.einrichten(ADRESSE, self.ziel, bisher=self.einstellungen["kennung"])
 
     def test_nachsehen(self):
         with mock.patch.object(g, "fenster_zeigen") as fenster, mock.patch.object(g.time, "sleep"), \
