@@ -12,8 +12,8 @@ Für Windows 10 und 11. Bei GMX wird nur gelesen, nichts gelöscht oder verschob
    - *Account verwalten* > *Login & Sicherheit* > *App-Passwörter* > neues anlegen und kopieren
 3. **GMX-Adresse und App-Passwort eintragen, Laufwerk auswählen, „Einrichten und sichern“ anklicken.**
 
-Mehr ist nicht zu tun. Steht im Fenster „Alles gesichert“, ist alles fertig. Beim ersten Mal kann das Stunden dauern. Das Fenster kann
-zu, der PC muss an bleiben.
+Mehr ist nicht zu tun. Steht im Fenster „Alles gesichert“, ist alles fertig. Beim ersten Mal kann das Stunden dauern. Sobald dort
+„Sicherung läuft“ steht, kann das Fenster zu. Der PC muss an bleiben.
 
 ![Das Fenster](windows/fenster.png)
 
@@ -37,14 +37,15 @@ Ist „Smart App Control“ an, lässt Windows 11 Setup-Dateien ohne gekaufte Si
 nötig, aus der ZIP-Datei läuft das Programm trotzdem (ab Version 1.1):
 
 1. [ZIP-Datei](https://github.com/alsharmani0/gmx-sicherung/releases/latest/download/GMX-Sicherung.zip) laden.
-   Rechtsklick > *Eigenschaften* > unten *Zulassen* anhaken > *OK*. Ohne das Häkchen blockiert Windows auch den Inhalt.
+   Rechtsklick > *Eigenschaften*. Steht unten *Zulassen*, dort anhaken > *OK*. Sonst blockiert Windows auch den Inhalt.
 2. Erst dann: Rechtsklick > *Alle extrahieren*. Den Ordner dorthin legen, wo er bleiben kann, und später nicht verschieben.
 3. Darin `Starten.cmd` doppelklicken. So öffnet sich das Fenster auch später wieder.
 
-Zum Entfernen erst `Entfernen.cmd` starten, dann den Ordner löschen.
+Zum Entfernen `Entfernen.cmd` starten. Dort steht dann, ob der Ordner gelöscht werden kann.
 
 Wer Version 1.1 oder neuer mit der Setup-Datei installiert hat, kann Smart App Control danach wieder einschalten, das
-Programm läuft weiter. Nur zum Aktualisieren und Deinstallieren muss es kurz aus sein.
+Programm läuft weiter. Nur zum Aktualisieren und Deinstallieren muss es kurz aus sein. Auf älteren Ständen von Windows 11
+bietet Windows das Einschalten nicht mehr an, sobald es einmal aus war. Dann zuerst alle Windows-Updates installieren.
 
 ## Für Entwickler
 

@@ -56,14 +56,17 @@ def lage(stand, einstellungen, erfolg=None):
                      "Beim ersten Mal kann das Stunden dauern. Dieses Fenster kann zu, der PC muss an bleiben.")
         return BLAU, "Sicherung läuft", text, stand["nr"] / von if von else None, True
     wann = zeitpunkt(stand.get("zeit", 0))
+    verlust = (f"\n\nAußerdem sind {zahl(stand['verloren'])} früher gesicherte Mails auf dem Laufwerk nicht mehr da oder "
+               "beschädigt.") if stand.get("verloren") else ""
     if stand.get("fehler"):
-        return ROT, "Sicherung hat nicht geklappt", f"{stand['fehler']}\n\nLetzter Versuch {wann}.{zuletzt}", None, False
+        return (ROT, "Sicherung hat nicht geklappt", f"{stand['fehler']}{verlust}\n\nLetzter Versuch {wann}.{zuletzt}",
+                None, False)
     mails = f"{zahl(stand.get('gesamt', 0))} Mails liegen auf dem Laufwerk"
     if stand.get("probleme"):
         bericht = " Einzelheiten stehen in Letzter-Lauf.txt." if stand.get("bericht", True) else ""
         return (ROT, "Nicht alles gesichert",
                 f"{mails}, aber {zahl(stand['probleme'])}-mal gab es ein Problem. Der nächste Lauf versucht es wieder."
-                f"{bericht}\n\nLetzter Versuch {wann}.{zuletzt}", None, False)
+                f"{bericht}{verlust}\n\nLetzter Versuch {wann}.{zuletzt}", None, False)
     text = f"{mails}, {zahl(stand.get('neu', 0))} davon neu.\nZuletzt geprüft {wann}."
     if not stand.get("bericht", True):
         text += "\nLetzter-Lauf.txt ist nicht auf dem neuesten Stand. Ist die Datei gerade offen?"
@@ -94,6 +97,8 @@ class Fenster(tk.Tk):
         self.post = queue.Queue()       # Aufträge aus anderen Fäden an das Fenster
         self.seite, self.zuerst = None, self
         self.stand, self.gestartet = None, 0
+        self.beschaeftigt = False       # wird gerade eingerichtet oder gestartet
+        self.protocol("WM_DELETE_WINDOW", self.schliessen)
         try:
             self.einstellungen = g.einstellungen_laden()
         except g.Abbruch:
@@ -111,6 +116,10 @@ class Fenster(tk.Tk):
         self.attributes("-topmost", True)
         self.after(500, lambda: self.attributes("-topmost", False))
         self.zuerst.focus_force()
+
+    def schliessen(self):
+        if not self.beschaeftigt:             # sonst bliebe die Einrichtung halb fertig, ohne dass es jemand merkt
+            self.destroy()
 
     # ------------------------------------------------------------ Bausteine
 
@@ -295,6 +304,7 @@ class Fenster(tk.Tk):
         for knopf in (self.los, self.zurueck):
             knopf.configure(state="disabled")
         self.melden("Einen Moment …", GRAU)
+        self.beschaeftigt = True
         angaben = (self.adresse.get(), ziel, kennwort, self.uhrzeit.get(),
                    self.einstellungen["kennung"] if ziel == self.bisher else None)
 
@@ -303,6 +313,7 @@ class Fenster(tk.Tk):
             return g.einstellungen_laden()
 
         def danach(einstellungen, fehler):
+            self.beschaeftigt = False
             if fehler:
                 for knopf in (self.los, self.zurueck):
                     knopf.configure(state="normal")
@@ -385,12 +396,18 @@ class Fenster(tk.Tk):
 
     def sichern(self):
         self.gestartet = time.time()
+        self.beschaeftigt = True
         self.stand_zeigen()
 
         def starten():
             g.aufgabe_pflegen(self.einstellungen["uhrzeit"])
             g.aufgabe_starten()
-        self.im_hintergrund(starten, lambda _, fehler: self.startfehler(fehler) if fehler else None)
+
+        def danach(_, fehler):
+            self.beschaeftigt = False
+            if fehler:
+                self.startfehler(fehler)
+        self.im_hintergrund(starten, danach)
 
     def ordner_oeffnen(self):
         def oeffnen():
@@ -421,6 +438,8 @@ def main():
         fenster = ctypes.windll.user32.FindWindowW("TkTopLevel", TITEL)
         ctypes.windll.user32.ShowWindow(fenster, 9)             # 9 = wiederherstellen
         ctypes.windll.user32.SetForegroundWindow(fenster)
+        with contextlib.suppress(g.Abbruch):        # das offene Fenster kann noch von der ZIP-Fassung sein
+            g.aufgabe_pflegen(g.einstellungen_laden()["uhrzeit"])
     return 0
 
 

@@ -105,7 +105,8 @@ def main():
     pruefe(ps(f"@(Get-ScheduledTask | Where-Object TaskName -eq '{g.AUFGABE}').Count") == "0", "Aufgabe ist weg")
     pruefe(p.alles_da(server), "Die gesicherten Mails sind noch da")
     dateien = gesperrt()
-    pruefe(len(dateien) == 1 and dateien[0].endswith("GMX-Sicherung-Setup.exe"), f"Gesperrt war nur die Setup-Datei: {dateien}")
+    pruefe(any(d.endswith("GMX-Sicherung-Setup.exe") for d in dateien) and not any("Desktop\\GMX-Sicherung" in d for d in dateien),
+           f"Gesperrt war die Setup-Datei, vom Programm nichts: {dateien}")
 
 
 if __name__ == "__main__":

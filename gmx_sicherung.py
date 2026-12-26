@@ -20,6 +20,7 @@ import csv
 import ctypes
 import datetime as dt
 import email
+import email.errors
 import email.parser
 import email.policy
 import email.utils
@@ -56,6 +57,7 @@ VERSUCHE_JE_MAIL = 3
 ABRISSE_BIS_ABBRUCH = 3            # so viele Mails hintereinander dürfen an Abrissen scheitern
 RESERVE = 500 * 1024 * 1024        # so viel Platz bleibt auf dem Laufwerk frei
 DURCHGAENGE = 4                    # so oft wird nachgesehen, bis sich im Postfach nichts mehr ändert
+KURZ_OFT = 3                       # so oft muss eine abgeschnittene Mail gleich ankommen, bis sie als vollständig gilt
 PRUEFTAGE = 30                     # in so vielen Tagen wird jede gesicherte Datei einmal nachgelesen
 LAUFWERK_SUCHEN = 30               # so oft wird alle 10 Sekunden nach einem fehlenden Laufwerk gesehen
 WARNUNG_NACH_TAGEN = 3             # so lange scheitert die tägliche Sicherung still
@@ -156,12 +158,22 @@ def anhaenge(nachricht):
     try:
         for teil in nachricht.walk():
             name = teil.get_filename()
-            eingebettet = teil.get_content_maintype() == "image" and teil.get("Content-ID")
+            eingebettet = (teil.get_content_maintype() == "image" and teil.get("Content-ID")
+                           and teil.get_content_disposition() != "attachment")
             if name and not eingebettet:
                 namen.append(" ".join(str(name).encode("utf-8", "replace").decode("utf-8").split()))
     except Exception:
         namen.append("(nicht lesbar)")
     return namen
+
+
+def abgeschnitten(inhalt):
+    """Fehlt einer mehrteiligen Mail das Ende?"""
+    try:
+        return any(isinstance(fehler, (email.errors.CloseBoundaryNotFoundDefect, email.errors.StartBoundaryNotFoundDefect))
+                   for teil in mail_lesen(inhalt).walk() for fehler in teil.defects)
+    except Exception:
+        return False
 
 
 def mail_datum(nachricht, eingang):
@@ -241,6 +253,8 @@ class Postfach:
         except imaplib.IMAP4.error as fehler:
             # Kein zweiter Versuch: Zu viele Fehlversuche könnten das Postfach sperren.
             self.trennen()
+            if self._kennwort_frei(fehler) in ("[UNAVAILABLE]", "[INUSE]", "[LIMIT]"):
+                raise Abbruch("GMX nimmt gerade keine Anmeldung an. Bitte später noch einmal versuchen.") from fehler
             raise AnmeldeFehler("GMX hat die Anmeldung abgelehnt. Bitte prüfen: Ist POP3/IMAP bei GMX "
                                 "eingeschaltet? Stimmt das App-Passwort? "
                                 f"(Antwort von GMX: {self._kennwort_frei(fehler)})") from fehler
@@ -279,12 +293,15 @@ class Postfach:
         self.abrisse += 1
         if self.abrisse >= ABRISSE_BIS_ABBRUCH:
             raise Abbruch(f"Die Verbindung zu GMX reißt immer wieder ab. ({grund})")
-        raise EinzelFehler(f"Verbindung reißt bei dieser Mail immer wieder ab ({grund})")
+        raise EinzelFehler(f"Die Verbindung reißt hier immer wieder ab ({grund})")
 
     def ordnerliste(self):
         """Alle Ordner als (IMAP-Name, Trennzeichen)."""
         self.ordner = None
-        typ, zeilen = self._tun(lambda: self.imap.list())
+        try:
+            typ, zeilen = self._tun(lambda: self.imap.list())
+        except EinzelFehler as fehler:
+            raise Abbruch(f"GMX liefert die Liste der Ordner nicht. ({fehler})") from fehler
         ergebnis = []
         for zeile in zeilen if typ == "OK" else ():
             if not zeile:
@@ -395,9 +412,11 @@ class Ablage:
         self.marke = self.verwaltung / "sicherung.json"
         self.standdatei = self.verwaltung / "stand.jsonl"
         self.stand = {}          # (Ordner, UIDVALIDITY, UID) -> Eintrag
-        self.inhalte = {}        # (Ordner, SHA-256) -> Eintrag
+        self.inhalte = {}        # (Ordner, SHA-256) -> {Datei: Eintrag}
+        self.vergeben = set()    # (Ordner, UIDVALIDITY, Datei)
         self._vorhanden = {}     # Datei -> Größe, wie zuletzt auf dem Laufwerk gesehen
         self._defekt = set()
+        self._defekt_liegt_noch = False
         self.unlesbar = 0
 
     def pruefen(self):
@@ -423,6 +442,7 @@ class Ablage:
             zeilen = self.standdatei.read_text("utf-8", "replace").split("\n") if self.standdatei.exists() else []
         except OSError as fehler:
             raise ZielFehler(f"Der Sicherungsordner ist nicht lesbar: {fehler}") from fehler
+        bekannt = set()
         for zeile in zeilen:
             try:
                 eintrag = json.loads(zeile)
@@ -430,10 +450,28 @@ class Ablage:
                 dt.datetime.fromisoformat(eintrag["datum"])
                 if {"von", "an", "betreff", "anhaenge", "datei", "groesse"} <= eintrag.keys():
                     self._merken(eintrag)
+                    bekannt.add(unicodedata.normalize("NFC", eintrag["datei"]))
             except (ValueError, KeyError, TypeError):
                 continue        # leer, beschädigt oder nach einem Stromausfall nur halb geschrieben
         self.aufnehmen()
+        self._nachtragen([d for d in self._vorhanden if unicodedata.normalize("NFC", d) not in bekannt])
         self._nachlesen()
+
+    def _nachtragen(self, dateien):
+        """Mails auf dem Laufwerk, die im Stand fehlen, etwa weil er nach einem Stromausfall beschädigt ist."""
+        nummer = max((uid for ordner, _, uid in self.stand if not ordner), default=0)
+        for nummer, datei in enumerate(sorted(dateien), nummer + 1):
+            pfad = self.ziel / datei
+            try:
+                inhalt, zeit = pfad.read_bytes(), time.localtime(pfad.stat().st_mtime)
+            except OSError as fehler:
+                log.warning("Nicht lesbar: %s (%s)", datei, fehler)
+                self.unlesbar += 1
+                continue
+            eintrag = {"ordner": "", "gueltig": 0, "uid": nummer, "sha256": hashlib.sha256(inhalt).hexdigest(),
+                       "groesse": len(inhalt), **self._angaben(inhalt, zeit)[0], "datei": datei}
+            self._anhaengen(eintrag)
+            self._merken(eintrag)
 
     def aufnehmen(self):
         """Sieht auf dem Laufwerk nach, welche Mails wirklich da sind."""
@@ -473,9 +511,11 @@ class Ablage:
             except OSError as fehler:
                 log.warning("Nicht lesbar: %s (%s)", eintrag["datei"], fehler)
                 self.unlesbar += 1
-        if gruppen and not self.unlesbar:
+        # Liegt noch etwas Beschädigtes unter seinem alten Namen, wird morgen dasselbe noch einmal nachgelesen.
+        fertig = not self.unlesbar and not self._defekt_liegt_noch
+        if gruppen:
             with contextlib.suppress(OSError):
-                ersetzen(merker, str(heute).encode("ascii"))
+                ersetzen(merker, str(heute if fertig else max(zuletzt, heute - PRUEFTAGE)).encode("ascii"))
 
     def _heil(self, eintrag):
         return hashlib.sha256((self.ziel / eintrag["datei"]).read_bytes()).hexdigest() == eintrag["sha256"]
@@ -486,12 +526,17 @@ class Ablage:
         self._vorhanden.pop(eintrag["datei"], None)
         self._defekt.add(eintrag["datei"])
         pfad = self.ziel / eintrag["datei"]
-        with contextlib.suppress(OSError):
+        try:
             os.replace(pfad, pfad.with_suffix(".defekt"))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            self._defekt_liegt_noch = True
 
     def _merken(self, eintrag):
         self.stand[eintrag["ordner"], eintrag["gueltig"], eintrag["uid"]] = eintrag
-        self.inhalte[eintrag["ordner"], eintrag["sha256"]] = eintrag
+        self.inhalte.setdefault((eintrag["ordner"], eintrag["sha256"]), {})[eintrag["datei"]] = eintrag
+        self.vergeben.add((eintrag["ordner"], eintrag["gueltig"], eintrag["datei"]))
 
     def _datei_da(self, eintrag):
         if eintrag["datei"] in self._defekt:
@@ -506,7 +551,7 @@ class Ablage:
 
     def gesichert(self, ordner, gueltig, uid):
         eintrag = self.stand.get((ordner, gueltig, uid))
-        return eintrag is not None and self._datei_da(eintrag)
+        return eintrag is not None and not 0 < eintrag.get("kurz", 0) < KURZ_OFT and self._datei_da(eintrag)
 
     def platz_pruefen(self, bedarf):
         try:
@@ -516,15 +561,22 @@ class Ablage:
         if frei < bedarf + RESERVE:
             raise ZielFehler(f"Das Laufwerk ist voll, frei sind nur noch {frei / 1e9:.1f} GB.")
 
-    def speichern(self, ordner, trenner, gueltig, uid, inhalt, eingang):
+    def speichern(self, ordner, trenner, gueltig, uid, inhalt, eingang, kurz=False):
+        """Ergebnis: True, wenn dafür eine neue Datei entstanden ist. `kurz`: Der Mail fehlt offenbar das Ende."""
         summe = hashlib.sha256(inhalt).hexdigest()
         eintrag = {"ordner": ordner, "gueltig": gueltig, "uid": uid, "sha256": summe, "groesse": len(inhalt)}
-        bekannt = self.inhalte.get((ordner, summe))
-        if bekannt and bekannt["gueltig"] != gueltig and self._brauchbar(bekannt):    # GMX hat neu nummeriert
+        alt = self.stand.get((ordner, gueltig, uid), {})
+        if kurz:
+            eintrag["kurz"] = 1 + (alt.get("kurz", 0) if alt.get("sha256") == summe else 0)
+        # Dieselbe Mail ist schon da, wenn GMX neu nummeriert hat. Zwei gleiche Mails bleiben aber zwei Dateien.
+        bekannt = next((e for e in self.inhalte.get((ordner, summe), {}).values()
+                        if (e["datei"] == alt.get("datei") or (ordner, gueltig, e["datei"]) not in self.vergeben)
+                        and self._brauchbar(e)), None)
+        if bekannt:
             eintrag = {**bekannt, **eintrag}
         else:
-            if (ordner, gueltig, uid) in self.stand:         # Datei fehlt oder ist beschädigt
-                self._aussondern(self.stand[ordner, gueltig, uid])
+            if alt:                                          # Datei fehlt oder ist beschädigt
+                self._aussondern(alt)
             angaben, datum, absender = self._angaben(inhalt, eingang)
             pfad = self._schreiben(self._pfad(ordner, trenner, uid, datum, absender, angaben["betreff"]), inhalt, summe)
             with contextlib.suppress(OSError, OverflowError, ValueError):
@@ -534,6 +586,7 @@ class Ablage:
         self._vorhanden[eintrag["datei"]] = len(inhalt)
         self._defekt.discard(eintrag["datei"])
         self._merken(eintrag)
+        return not bekannt
 
     def _brauchbar(self, eintrag):
         try:
@@ -599,6 +652,15 @@ class Ablage:
         except OSError as fehler:
             self._einordnen(fehler)
 
+    def festschreiben(self):
+        """Erst danach steht der Stand sicher auf dem Laufwerk und nicht nur im Zwischenspeicher von Windows."""
+        try:
+            if self.standdatei.exists():
+                with open(self.standdatei, "rb+") as datei:
+                    os.fsync(datei.fileno())
+        except OSError as fehler:
+            raise ZielFehler(f"Auf das Laufwerk kann nicht geschrieben werden: {fehler}") from fehler
+
     def _einordnen(self, fehler):
         """Ist das ganze Laufwerk weg oder voll, oder klemmt nur diese eine Datei?"""
         if fehler.errno in (errno.ENOSPC, errno.EDQUOT):
@@ -628,8 +690,9 @@ class Ablage:
         except OSError as fehler:
             log.warning("Uebersicht.csv nicht erneuert: %s", fehler)
             erneuert = False
-        # Verloren ist eine Mail nur, wenn auch keine spätere Datei denselben Inhalt hat.
-        verloren = sum(not self._datei_da(e) and not self._datei_da(self.inhalte[e["ordner"], e["sha256"]]) for e in alle)
+        # Verloren ist eine Mail nur, wenn auch keine andere Datei denselben Inhalt hat, etwa nach dem Verschieben.
+        da = {e["sha256"] for e in eintraege}
+        verloren = sum(e["sha256"] not in da for e in alle)
         return len(eintraege), verloren, erneuert
 
     def bericht(self, text):
@@ -652,6 +715,7 @@ class Lauf:
         self.fehler = []             # Fehler ganzer Ordner im letzten Durchgang
         self.gescheitert = {}        # (Ordner, UIDVALIDITY, UID) -> Grund; in diesem Lauf nicht noch einmal versuchen
         self.andere_groesse = 0
+        self.verschwunden = 0        # so viele Mails waren beim Abruf schon weg
         self.nochmal = True          # ein weiterer Durchgang ist nötig
 
 
@@ -683,9 +747,13 @@ def durchgang(postfach, ablage, lauf):
                         raise EinzelFehler("GMX hat sie zweimal verschieden geliefert")
                 if mail is None:            # inzwischen gelöscht oder verschoben, der nächste Durchgang klärt es
                     lauf.nochmal = True
+                    lauf.verschwunden += 1
                     continue
-                ablage.speichern(ordner, trenner, gueltig, uid, *mail)
-                lauf.neu += 1
+                kurz = abweichend and len(mail[0]) < groessen[uid] and abgeschnitten(mail[0])
+                lauf.neu += ablage.speichern(ordner, trenner, gueltig, uid, *mail, kurz)
+                if not ablage.gesichert(ordner, gueltig, uid) and kurz:
+                    raise EinzelFehler(f"Ihr fehlt das Ende. GMX nennt {groessen[uid]} Bytes, liefert aber nur {len(mail[0])}. "
+                                       "Der nächste Lauf holt sie noch einmal")
                 lauf.andere_groesse += abweichend
             except OrdnerFehler as f:
                 lauf.fehler.append(f"{lesbar}: {f}")
@@ -716,6 +784,10 @@ def bilanz(ablage, lauf):
         if offen:
             fehler.append(f"{lesbar}: {offen} Mails fehlen auf dem Laufwerk. Kommt das öfter vor, löscht sie "
                           "vielleicht der Virenscanner")
+    for (ordner, gueltig, uid), grund in lauf.gescheitert.items():
+        uids = lauf.bestand[ordner][3] if ordner in lauf.bestand and lauf.bestand[ordner][2] == gueltig else ()
+        if uids is not None and uid not in uids and not ablage.gesichert(ordner, gueltig, uid):
+            fehler.append(f"{grund}. Jetzt ist sie bei GMX nicht mehr in diesem Ordner")
     if ablage.unlesbar:
         fehler.append(f"{ablage.unlesbar} gesicherte Dateien ließen sich nicht nachlesen, siehe protokoll.log")
     return zeilen, fehler
@@ -748,6 +820,7 @@ def sichern(einstellungen, kennwort):
 
     zustand.update(schritt="Zum Schluss wird nachgezählt", nr=0, von=0)
     ablage.pruefen()             # Laufwerk weg oder vertauscht: dort auch keinen Bericht schreiben
+    ablage.festschreiben()
     zeilen, fehler = bilanz(ablage, lauf)
     gesamt, verloren, erneuert = ablage.uebersicht()
     ergebnis = "ABGEBROCHEN" if abbruch else "UNVOLLSTÄNDIG" if fehler else "vollständig"
@@ -760,6 +833,8 @@ def sichern(einstellungen, kennwort):
     if lauf.andere_groesse:
         text += ["", f"Hinweis: Bei {lauf.andere_groesse} neuen Mails nennt GMX eine andere Größe, als es liefert. "
                      "Sie kamen zweimal gleich an und sind so gespeichert."]
+    if lauf.verschwunden:
+        text += ["", f"Hinweis: {lauf.verschwunden}-mal war eine Mail schon gelöscht oder verschoben, bevor sie geholt war."]
     if not erneuert:
         text += ["", "Hinweis: Uebersicht.csv ist nicht auf dem neuesten Stand. War sie in Excel offen?"]
     if abbruch or fehler:
@@ -772,6 +847,8 @@ def sichern(einstellungen, kennwort):
         log.warning("%s", f)
     log.info("Ergebnis: %s. Neu gesichert: %s, insgesamt: %s, Probleme: %s", ergebnis, lauf.neu, gesamt,
              len(fehler) + bool(abbruch))
+    if not (erneuert and berichtet):
+        ablage.pruefen()         # nur in Excel geöffnet, oder ist das Laufwerk weg?
     if abbruch:
         raise abbruch
     return not fehler
@@ -1042,12 +1119,17 @@ def ziel_finden(einstellungen):
     return None
 
 
-def ziel_anlegen(ziel, adresse):
-    kennung = ziel_pruefen(ziel, adresse)
+def ziel_anlegen(ziel, adresse, behalten=None):
+    """Eine neu ausgewählte Sicherung bekommt immer eine neue Kennung. Sonst wären eine von Hand kopierte und ihr Original
+    nicht zu unterscheiden. Sie wird beim nächsten Lauf ganz nachgelesen."""
+    vorhanden = ziel_pruefen(ziel, adresse)
+    kennung = vorhanden if vorhanden == behalten else None
     if kennung is None:
         kennung, marke = uuid.uuid4().hex, Ablage(ziel, "").marke
         try:
             marke.parent.mkdir(parents=True, exist_ok=True)
+            if vorhanden:
+                ersetzen(marke.with_name("nachgelesen"), str(dt.date.today().toordinal() - PRUEFTAGE).encode("ascii"))
             ersetzen(marke, json.dumps({"adresse": adresse, "kennung": kennung}).encode("utf-8"))
         except OSError as fehler:
             raise ZielFehler(f"Der Ordner {ziel} ließ sich nicht anlegen: {fehler}") from fehler
@@ -1073,7 +1155,11 @@ def einrichten(adresse, ziel, kennwort, uhrzeit="12:00", bisher=None, melden=lam
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", uhrzeit):
         raise Abbruch("Bitte die Uhrzeit so angeben: 12:00")
     with sperre("laeuft.lock", "Gerade läuft eine Sicherung. Bitte warten, bis sie fertig ist."):
-        if ziel_pruefen(ziel, adresse) != bisher and bisher:
+        def laufwerk():
+            with contextlib.suppress(OSError):
+                return ziel_pruefen(ziel, adresse), os.stat(ziel.anchor).st_dev
+        vorher = laufwerk()
+        if bisher and (not vorher or vorher[0] != bisher):
             raise ZielFehler("Das Laufwerk wurde gewechselt. Bitte noch einmal auswählen.")
         melden("Anmeldung bei GMX")
         kennwort = kennwort.strip() or kennwort_laden()
@@ -1083,8 +1169,11 @@ def einrichten(adresse, ziel, kennwort, uhrzeit="12:00", bisher=None, melden=lam
             postfach.ordnerliste()
         finally:
             postfach.trennen()
+        if laufwerk() != vorher:
+            raise ZielFehler("Das Laufwerk wurde gewechselt. Bitte noch einmal auswählen.")
         melden("Tägliche Sicherung wird angelegt")
-        einstellungen = {"adresse": adresse, "ziel": str(ziel), "kennung": ziel_anlegen(ziel, adresse), "uhrzeit": uhrzeit}
+        einstellungen = {"adresse": adresse, "ziel": str(ziel), "kennung": ziel_anlegen(ziel, adresse, bisher),
+                         "uhrzeit": uhrzeit}
         Ablage(ziel, einstellungen["kennung"]).pruefen()
         aufgabe_anlegen(uhrzeit)
         kennwort_speichern(kennwort)
@@ -1160,9 +1249,11 @@ def nachsehen():
 
 
 def entfernen():
+    hier = Path(__file__).resolve().parent
+    ordner = ("ACHTUNG: In diesem Ordner liegen auch gesicherte Mails. Bitte NICHT löschen." if any(hier.rglob("sicherung.json"))
+              else "Dieser Ordner kann jetzt gelöscht werden.")
     if WINDOWS and aufgabe_gehoert_anderen():
-        print("Die Sicherung gehört inzwischen zu einer anderen Installation und läuft weiter.\n"
-              "Dieser Ordner kann einfach gelöscht werden.")
+        print(f"Die Sicherung gehört inzwischen zu einer anderen Installation und läuft weiter.\n{ordner}")
         return 0
     for name in ("zugang.bin", "einstellungen.json"):
         with contextlib.suppress(FileNotFoundError):
@@ -1176,7 +1267,7 @@ def entfernen():
                    "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
                    GMX_ICH=str(os.getpid()), GMX_DIR=str(Path(sys.executable).parent))
     print("Aufgabe und Zugang sind gelöscht. Die gesicherten Mails liegen weiter auf dem Laufwerk.\n"
-          "Bitte auch das App-Passwort bei GMX löschen.")
+          f"Bitte auch das App-Passwort bei GMX löschen.\n{ordner}")
     return 0
 
 

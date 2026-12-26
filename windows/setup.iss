@@ -61,6 +61,18 @@ Type: dirifempty; Name: "{app}"
 ; Es gibt nichts auszuwaehlen, also klickt das Setup selbst auf "Installieren". Beim Aktualisieren klickt es
 ; auch auf "Weiter", wo es das offene Fenster schliessen will.
 [Code]
+{ Solange gesichert wird, haelt das Programm laeuft.lock offen. Dann laesst sich die Datei nicht loeschen. }
+function InitializeSetup: Boolean;
+var
+  Sperre: String;
+begin
+  Sperre := GetEnv('USERPROFILE') + '\GMX-Sicherung\laeuft.lock';
+  Result := not FileExists(Sperre) or DeleteFile(Sperre);
+  if not Result then
+    SuppressibleMsgBox('Gerade l'#228'uft eine Sicherung. Bitte warten, bis sie fertig ist, und diese Datei dann noch einmal '
+      + 'starten.', mbInformation, MB_OK, IDOK);
+end;
+
 procedure CurPageChanged(Seite: Integer);
 begin
   if ((Seite = wpReady) or (Seite = wpPreparing)) and not WizardSilent then

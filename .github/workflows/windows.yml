@@ -79,6 +79,9 @@ jobs:
           - name: mit-smart-app-control
             rechner: windows-11-arm         # Nur hier läuft Windows 11, auf den anderen ein Windows Server ohne diese Sperre
             befehl: python -m pip install --quiet pyautogui pillow; python -X utf8 -W ignore windows\probe_sperre.py
+          - name: wechsel-von-1.0
+            rechner: windows-11-arm
+            befehl: python -m pip install --quiet pyautogui pillow; python -X utf8 -W ignore windows\probe_wechsel.py
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

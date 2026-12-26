@@ -50,6 +50,7 @@ class Server(socketserver.ThreadingTCPServer):
         self.verweigert = set()     # UIDs, die der Server mit NO beantwortet
         self.verschwunden = set()   # UIDs, die zwischen Liste und Abruf gelöscht wurden
         self.nach_abriss = lambda: None
+        self.gekuerzt = {}          # UID -> so viele Bytes liefert der Server nur, ohne es zu sagen
         super().__init__(("127.0.0.1", port), Sitzung)
         threading.Thread(target=self.serve_forever, args=(0.02,), daemon=True).start()
 
@@ -113,6 +114,7 @@ class Sitzung(socketserver.StreamRequestHandler):
                     gewaehlt["mails"].pop(uid, None)
                     self.sende(f"{marke} OK fertig")
                     continue
+                inhalt = inhalt[:s.gekuerzt.get(uid)]
                 kopf = f"* 1 FETCH (UID {uid} INTERNALDATE \"05-Jan-2024 09:30:00 +0100\" BODY[] {{{len(inhalt)}}}"
                 hinten = ")"
                 if uid % 2:                         # Reihenfolge der Angaben ist dem Server freigestellt
@@ -457,6 +459,28 @@ class Sicherung(unittest.TestCase):
             self.assertTrue(self.lauf())
         self.assertEqual([p.read_bytes() for p in self.ziel.rglob("*Tür*")].count(MIT_ANHANG), 1)
 
+    def test_beschaedigt_gesperrt_und_bei_gmx_geloescht(self):
+        """Der Schaden darf beim nächsten Lauf nicht vergessen sein."""
+        self.lauf()
+        pfad = self.ziel / self.mails()[2]
+        pfad.write_bytes(bytes(len(MIT_ANHANG)))
+        del self.server.ordner["INBOX"]["mails"][2]
+        echt = os.replace
+
+        def gesperrt(von, nach):
+            if str(nach).endswith(".defekt"):
+                raise PermissionError(13, "belegt")
+            echt(von, nach)
+        (self.ziel / "_verwaltung" / "nachgelesen").unlink()
+        with mock.patch.object(g, "PRUEFTAGE", 1), mock.patch.object(g.os, "replace", gesperrt):
+            for _ in range(2):
+                self.lauf()
+                self.assertEqual(g.zustand["verloren"], 1)
+        with mock.patch.object(g, "PRUEFTAGE", 1):
+            self.lauf()
+        self.assertEqual(g.zustand["verloren"], 1)
+        self.assertFalse(pfad.exists())
+
     def test_versaeumte_prueftage_werden_nachgeholt(self):
         self.lauf()
         (self.ziel / "_verwaltung" / "nachgelesen").write_text(str(g.dt.date.today().toordinal() - 40))
@@ -495,6 +519,106 @@ class Sicherung(unittest.TestCase):
         stand.write_text(stand.read_text("utf-8").replace('"sha256": "', '"sha256": "zz'), "utf-8")
         self.assertTrue(self.lauf())
         self.assertEqual(len(self.mails()), 5)
+
+    def test_beschaedigter_stand_und_bei_gmx_geloescht(self):
+        """Mails, die im Stand fehlen, werden vom Laufwerk nachgetragen und weiter überwacht."""
+        self.lauf()
+        stand = self.ziel / "_verwaltung" / "stand.jsonl"
+        stand.write_bytes(stand.read_bytes()[:-40])                  # die letzte Zeile gehört zu „Angebot“
+        self.server.ordner["Kunden/M&APw-ller &- Co"]["mails"].clear()
+        for _ in range(2):
+            self.assertTrue(self.lauf())
+            self.assertEqual((g.zustand["gesamt"], g.zustand["verloren"], len(self.mails())), (5, 0, 5))
+        self.assertIn("Angebot", (self.ziel / "Uebersicht.csv").read_text("utf-8-sig"))
+        next(self.ziel.rglob("*Angebot*.eml")).unlink()
+        self.lauf()
+        self.assertEqual(g.zustand["verloren"], 1)
+        stand.unlink()                                                 # der ganze Stand ist weg
+        self.assertTrue(self.lauf())
+        self.assertEqual((g.zustand["gesamt"], len(self.mails())), (4, 4))
+
+    def test_verschobene_mail_ist_nicht_verloren(self):
+        self.lauf()
+        self.server.ordner["Leer"]["mails"][1] = self.server.ordner["INBOX"]["mails"].pop(5)
+        self.lauf()
+        next((self.ziel / "Mails" / "Posteingang").rglob("*Dritte*.eml")).unlink()
+        self.assertTrue(self.lauf())
+        self.assertEqual(g.zustand["verloren"], 0)
+
+    def test_abgeschnittene_mail(self):
+        self.server.gekuerzt = {2: len(MIT_ANHANG) // 2}
+        for erwartet in (False, False, True):         # kommt sie dreimal gleich an, gibt es sie wohl nur so
+            vorher = len(self.mails()), self.abrufe()
+            self.assertEqual(self.lauf(), erwartet, self.bericht())
+            self.assertEqual("Ihr fehlt das Ende" in self.bericht(), not erwartet)
+        self.assertEqual(vorher[0], 5)
+        self.assertEqual(self.abrufe(), vorher[1] + 2)
+        self.lauf()
+        self.assertEqual(self.abrufe(), vorher[1] + 2)
+
+    def test_abgeschnittene_mail_kommt_spaeter_ganz(self):
+        self.server.gekuerzt = {2: len(MIT_ANHANG) // 2}
+        self.assertFalse(self.lauf())
+        self.server.gekuerzt = {}
+        self.assertTrue(self.lauf(), self.bericht())
+        self.assertIn(MIT_ANHANG, [p.read_bytes() for p in self.ziel.rglob("*.eml")])
+        self.assertEqual((len(self.mails()), g.zustand["verloren"]), (5, 0))
+
+    def test_nicht_geholt_und_dann_geloescht(self):
+        self.server.verweigert = {5}
+        echt = g.Postfach.ordnerliste
+
+        def liste(postfach):
+            if self.abrufe():
+                self.server.ordner["INBOX"]["mails"].pop(5, None)
+                self.server.ordner["INBOX"]["mails"][9] = mail("Neu")
+            return echt(postfach)
+        self.server.verschwunden = {2}                                   # sorgt für einen zweiten Durchgang
+        with mock.patch.object(g.Postfach, "ordnerliste", liste):
+            self.assertFalse(self.lauf())
+        self.assertIn("Mail Nr. 5: GMX liefert die Mail nicht (geht nicht). Jetzt ist sie bei GMX nicht mehr", self.bericht())
+        self.assertIn("1-mal war eine Mail schon gelöscht oder verschoben", self.bericht())
+
+    def test_neu_nummeriert_mit_zwei_gleichen_mails(self):
+        self.server.ordner["INBOX"]["mails"][6] = mail()
+        self.lauf()
+        alt = self.server.ordner["INBOX"]["mails"]
+        self.server.ordner["INBOX"] = {"gueltig": 70, "mails": {u + 100: m for u, m in alt.items()}}
+        self.assertTrue(self.lauf())
+        self.assertEqual((len(self.mails()), g.zustand["gesamt"], g.zustand["neu"]), (6, 6, 0))
+        stand = [json.loads(z) for z in (self.ziel / "_verwaltung" / "stand.jsonl").read_text("utf-8").splitlines()]
+        self.assertEqual(len({e["datei"] for e in stand if e["gueltig"] == 70}), 4)
+
+    def test_ordnerliste_reisst_ab(self):
+        self.lauf()
+        with mock.patch.object(g.imaplib.IMAP4_SSL, "list", side_effect=OSError("weg")), \
+                self.assertRaisesRegex(g.Abbruch, "Liste der Ordner"):
+            self.lauf()
+        self.assertIn("ABGEBROCHEN", self.bericht())
+
+    def test_gmx_nimmt_gerade_keine_anmeldung_an(self):
+        echt = Sitzung.sende
+        with mock.patch.object(Sitzung, "sende", lambda sitzung, *z: echt(sitzung, *(
+                re.sub(" OK fertig", " NO [UNAVAILABLE] Try again later", x) if sitzung.server.befehle[-1:] == ["LOGIN"] else x
+                for x in z))), self.assertRaisesRegex(g.Abbruch, "später noch einmal") as fehler:
+            self.lauf()
+        self.assertNotIsInstance(fehler.exception, g.AnmeldeFehler)
+
+    def test_laufwerk_beim_bericht_abgezogen(self):
+        echt = g.Ablage.uebersicht
+
+        def abziehen(ablage):
+            self.ziel.rename(self.ziel.with_name("abgezogen"))
+            return echt(ablage)
+        with mock.patch.object(g.Ablage, "uebersicht", abziehen), self.assertRaisesRegex(g.ZielFehler, "nicht da"):
+            self.lauf()
+
+    def test_anhang_mit_kennung(self):
+        nachricht = g.mail_lesen(b"Content-Type: image/png; name=a.png\r\nContent-ID: <1>\r\n"
+                                 b"Content-Disposition: attachment; filename=Schaden.png\r\n\r\nx")
+        self.assertEqual(g.anhaenge(nachricht), ["Schaden.png"])
+        nachricht.replace_header("Content-Disposition", "inline; filename=Logo.png")
+        self.assertEqual(g.anhaenge(nachricht), [])
 
     def test_scheiternde_mail_nur_einmal_je_lauf(self):
         self.server.verweigert = {2}
@@ -632,7 +756,7 @@ class Sicherung(unittest.TestCase):
         self.einrichten(f" {ADRESSE.upper()} ", neu, uhrzeit="18:00").assert_called_once_with("18:00")
         with mock.patch.object(g, "kennwort_laden", lambda: KENNWORT), redirect_stdout(io.StringIO()):
             self.assertEqual(g.main(["sichern"]), 0)
-            self.einrichten(ADRESSE, neu, "")                    # leeres Kennwort: das gespeicherte bleibt
+            self.einrichten(ADRESSE, neu, "", bisher=g.einstellungen_laden()["kennung"])     # leeres Kennwort: das alte bleibt
         self.assertEqual(len(list(neu.rglob("*.eml"))), 5)
         self.assertEqual(g.einstellungen_laden()["uhrzeit"], "12:00")
         kennung = g.einstellungen_laden()["kennung"]
@@ -643,7 +767,12 @@ class Sicherung(unittest.TestCase):
                 self.assertNotIn(KENNWORT.encode(), datei.read_bytes(), datei)
         with redirect_stdout(io.StringIO()), mock.patch.object(g, "aufgabe_entfernen"), \
                 mock.patch.object(g, "powershell"), mock.patch.object(g, "aufgabe_gehoert_anderen", lambda: False):
-            self.assertEqual(g.main(["entfernen"]), 0)
+            with redirect_stdout(io.StringIO()) as ausgabe:
+                self.assertEqual(g.main(["entfernen"]), 0)
+            self.assertIn("kann jetzt gelöscht werden", ausgabe.getvalue())
+            with redirect_stdout(io.StringIO()) as ausgabe, mock.patch.object(g, "__file__", str(neu.parent / "gmx.py")):
+                self.assertEqual(g.main(["entfernen"]), 0)
+            self.assertIn("Bitte NICHT löschen", ausgabe.getvalue())
             self.assertEqual(g.main(["sichern"]), 2)
         self.assertEqual(len(list(neu.rglob("*.eml"))), 5)
 
@@ -691,7 +820,35 @@ class Sicherung(unittest.TestCase):
         with self.assertRaisesRegex(g.ZielFehler, "gewechselt"):          # im letzten Moment ein fremder Stick
             self.einrichten(ADRESSE, neu.with_name("Stick"), bisher=self.einstellungen["kennung"])
         self.assertEqual((self.programm / "einstellungen.json").read_bytes(), vorher)
-        self.einrichten(ADRESSE, self.ziel, bisher=self.einstellungen["kennung"])
+        self.einrichten(ADRESSE, self.ziel, bisher=g.einstellungen_laden()["kennung"])
+
+    def test_stick_wird_waehrend_der_anmeldung_gewechselt(self):
+        neu = self.ziel.with_name("Leer")
+        echt = g.Postfach.ordnerliste
+
+        def wechseln(postfach):
+            g.ziel_anlegen(ziel, ADRESSE)
+            return echt(postfach)
+        for ziel, bisher in ((neu, None), (self.ziel, self.einstellungen["kennung"])):
+            with self.subTest(bisher), mock.patch.object(g.Postfach, "ordnerliste", wechseln), \
+                    self.assertRaisesRegex(g.ZielFehler, "gewechselt"):
+                self.einrichten(ADRESSE, ziel, bisher=bisher)
+        self.assertFalse((self.programm / "einstellungen.json").exists())
+
+    def test_von_hand_kopierte_sicherung(self):
+        """Nach dem Wechsel auf die Kopie darf der alte Stick nicht mehr als dieselbe Sicherung gelten."""
+        self.lauf()
+        platte = self.ziel.with_name("Platte")
+        shutil.copytree(self.ziel, platte)
+        kopie = platte / self.mails()[2]
+        kopie.write_bytes(bytes(len(MIT_ANHANG)))                   # beim Kopieren beschädigt
+        self.einrichten(ADRESSE, platte)
+        neu = g.einstellungen_laden()
+        self.assertNotEqual(neu["kennung"], self.einstellungen["kennung"])
+        self.assertIsNone(g.ziel_finden({**neu, "ziel": str(self.ziel)}))
+        self.assertTrue(g.sichern(neu, KENNWORT))
+        self.assertEqual(kopie.read_bytes(), MIT_ANHANG)
+        self.assertEqual(self.abrufe(), 6)                             # nur die beschädigte noch einmal
 
     def test_nachsehen(self):
         with mock.patch.object(g, "fenster_zeigen") as fenster, mock.patch.object(g.time, "sleep"), \

@@ -30,7 +30,9 @@ class Lage(unittest.TestCase):
                 ({**fertig, "zeit": jetzt - 4 * 86400}, f.ROT, "Schon länger nicht gesichert", "von Hand"),
                 ({**fertig, "fehler": "Das Laufwerk ist voll."}, f.ROT, "Sicherung hat nicht geklappt", "voll"),
                 ({**fertig, "probleme": 2}, f.ROT, "Nicht alles gesichert", "2-mal"),
-                ({**fertig, "verloren": 3}, f.ROT, "Dateien fehlen", "3 früher gesicherte")):
+                ({**fertig, "verloren": 3}, f.ROT, "Dateien fehlen", "3 früher gesicherte"),
+                ({**fertig, "fehler": "Kein Netz.", "verloren": 3}, f.ROT, "Sicherung hat nicht geklappt", "3 früher gesicherte"),
+                ({**fertig, "probleme": 1, "verloren": 3}, f.ROT, "Nicht alles gesichert", "3 früher gesicherte")):
             with self.subTest(kopf):
                 bild = f.lage(stand, hier, jetzt - 86400)
                 self.assertEqual(bild[:2], (farbe, kopf))
@@ -97,6 +99,8 @@ class Bedienung(Grundlage):
         w.laufwerk.current(0)
         w.los.invoke()
         self.assertEqual([str(k["state"]) for k in (w.los, w.zurueck)], ["disabled"] * 2)
+        w.schliessen()
+        self.assertTrue(w.winfo_exists())               # mitten im Einrichten geht das Fenster nicht zu
         self.warten(w, lambda: "abgelehnt" in w.meldung["text"])
         self.assertEqual(str(w.los["state"]), "normal")
         w.einfuegen()
@@ -118,6 +122,7 @@ class Bedienung(Grundlage):
         self.assertEqual((w.adresse.get(), w.kennwort.get()), (ADRESSE, ""))
         w.los.invoke()
         self.warten(w, lambda: w.seite_name == "uebersicht" and "0 davon neu" in w.einzelheiten["text"])
+        self.warten(w, lambda: not w.beschaeftigt)
 
     def test_laufwerk_auswaehlen(self):
         self.platten.clear()
