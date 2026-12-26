@@ -34,12 +34,17 @@ zu, der PC muss an bleiben.
 ## Wenn Windows die Datei ganz blockiert
 
 Ist „Smart App Control“ an, lässt Windows 11 Setup-Dateien ohne gekaufte Signatur nicht zu. Ausschalten ist nicht
-nötig, aus der ZIP-Datei läuft das Programm trotzdem:
+nötig, aus der ZIP-Datei läuft das Programm trotzdem (ab Version 1.1):
 
 1. [ZIP-Datei](https://github.com/alsharmani0/gmx-sicherung/releases/latest/download/GMX-Sicherung.zip) laden.
-   Rechtsklick > *Eigenschaften* > unten *Zulassen* anhaken > *OK*.
-2. Rechtsklick > *Alle extrahieren*, an einen Ort, an dem der Ordner bleiben kann.
-3. Darin `Starten.cmd` doppelklicken. Zum Entfernen erst `Entfernen.cmd` starten, dann den Ordner löschen.
+   Rechtsklick > *Eigenschaften* > unten *Zulassen* anhaken > *OK*. Ohne das Häkchen blockiert Windows auch den Inhalt.
+2. Erst dann: Rechtsklick > *Alle extrahieren*. Den Ordner dorthin legen, wo er bleiben kann, und später nicht verschieben.
+3. Darin `Starten.cmd` doppelklicken. So öffnet sich das Fenster auch später wieder.
+
+Zum Entfernen `Entfernen.cmd` starten, dann diesen Ordner und den Ordner `GMX-Sicherung` im Benutzerordner löschen.
+
+Wer das Programm schon mit der Setup-Datei installiert hat, kann Smart App Control wieder einschalten, es läuft weiter.
+Nur zum Aktualisieren und Deinstallieren muss es kurz aus sein.
 
 ## Für Entwickler
 

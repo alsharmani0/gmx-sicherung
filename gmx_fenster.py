@@ -326,7 +326,7 @@ class Fenster(tk.Tk):
         self.kopf.grid(columnspan=3, sticky="w")
         self.einzelheiten = self.text(s, "")
         self.einzelheiten.grid(columnspan=3, sticky="w", pady=(self.p(4), self.p(10)))
-        self.balken = ttk.Progressbar(s, length=self.p(390), maximum=1.0)
+        self.balken = ttk.Progressbar(s, length=self.p(390), maximum=100)
         self.balken.grid(columnspan=3, sticky="ew", pady=(0, self.p(12)))
         unten = tk.Frame(s, bg=WEISS)
         unten.grid(columnspan=3, sticky="ew")
@@ -368,7 +368,7 @@ class Fenster(tk.Tk):
             self.balken.configure(mode="indeterminate")
             self.balken.start(20)
         else:
-            self.balken.configure(mode="determinate", value=anteil or 0)
+            self.balken.configure(mode="determinate", value=100 * (anteil or 0))
         if vorher is None or vorher[4] != laeuft:
             if laeuft:                      # dann gibt es nichts zu klicken
                 self.los.pack_forget()

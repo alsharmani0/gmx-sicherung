@@ -1,6 +1,7 @@
 """Dritte Probe: ZIP-Fassung unter Windows 11 mit eingeschaltetem Smart App Control, von Einrichten bis Entfernen."""
 
 import os
+import re
 import subprocess
 import time
 import zipfile
@@ -14,14 +15,26 @@ from probe import HIER, PROGRAMM, aufgabe, bild, fenster, g, los, mail, ps, prue
 ZIP = Path.home() / "Desktop" / "GMX-Sicherung"
 
 
+def schalter(an):
+    ps(r"Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy VerifiedAndReputablePolicyState "
+       f"{int(an)} -Type DWord")
+    subprocess.run(["CiTool.exe", "-r"], input="\n", text=True, capture_output=True)
+    warte(lambda: ps("(Get-MpComputerStatus).SmartAppControlState") == ("On" if an else "Off"),
+          f"Smart App Control ist {'an' if an else 'aus'}")
+    time.sleep(5)
+
+
 def gesperrt():
-    return ps("Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-CodeIntegrity/Operational'; Id=3077} "
-              "-ErrorAction SilentlyContinue | ForEach-Object Message")
+    """Dateien, die Windows gesperrt hat. Die Meldung nennt auch das startende Programm, das zählt nicht."""
+    meldungen = ps("Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-CodeIntegrity/Operational'; Id=3077} "
+                   "-ErrorAction SilentlyContinue | ForEach-Object { $_.Message -replace '\\s+', ' ' }; exit 0")
+    return sorted(set(re.findall(r"attempted to load (.+?) that did not", meldungen)))
 
 
 def bildschirm_frei():
     """Der Testrechner zeigt bildschirmfüllend die Ersteinrichtung von Windows. Sie muss weg, sonst tippt die Probe dort hinein."""
-    ps("Get-Process WWAHost, UserOOBEBroker, CloudExperienceHost* -ErrorAction SilentlyContinue | Stop-Process -Force")
+    print("Vorn liegt:", ps("Get-Process | Where-Object MainWindowTitle | ForEach-Object { $_.Name + ': ' + $_.MainWindowTitle }"))
+    ps("Get-Process | Where-Object Name -match '^(WWAHost|UserOOBEBroker|CloudExperienceHost)' | Stop-Process -Force; exit 0")
     time.sleep(2)
 
 
@@ -40,10 +53,7 @@ def main():
     p.laufwerk("ntfs.vhdx", "S", "ntfs", "Sicherung")
     zipfile.ZipFile(HIER / "ausgabe" / "GMX-Sicherung.zip").extractall(ZIP)
 
-    ps(r"Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy VerifiedAndReputablePolicyState 1 -Type DWord")
-    subprocess.run(["CiTool.exe", "-r"], input="\n", text=True, capture_output=True)
-    warte(lambda: ps("(Get-MpComputerStatus).SmartAppControlState") == "On", "Smart App Control ist an")
-    time.sleep(5)
+    schalter(True)
     try:
         subprocess.Popen([str(HIER / "ausgabe" / "GMX-Sicherung-Setup.exe")])
         pruefe(False, "Gegenprobe: Die Sperre greift bei der Setup-Datei")
@@ -54,10 +64,6 @@ def main():
     os.startfile(ZIP / "Starten.cmd")
     warte(fenster, "Starten.cmd öffnet das Fenster")
     time.sleep(3)
-    if user32.GetForegroundWindow() != fenster():       # Ohne vorherigen Klick lässt Windows das Fenster manchmal hinten
-        pyautogui.press("alt")
-        user32.SetForegroundWindow(fenster())
-        time.sleep(0.5)
     bild("s0-formular")
     pruefe(user32.GetForegroundWindow() == fenster(), "Das Fenster liegt vorn")
     pyautogui.write("test@gmx.de", 0.02)
@@ -96,7 +102,8 @@ def main():
     los("cmd", "/c", ZIP / "Entfernen.cmd", stdin=subprocess.DEVNULL)
     pruefe(ps(f"@(Get-ScheduledTask | Where-Object TaskName -eq '{g.AUFGABE}').Count") == "0", "Aufgabe ist weg")
     pruefe(p.alles_da(server), "Die gesicherten Mails sind noch da")
-    pruefe("python" not in gesperrt().lower(), "Windows hat vom Programm nichts gesperrt")
+    dateien = gesperrt()
+    pruefe(len(dateien) == 1 and dateien[0].endswith("GMX-Sicherung-Setup.exe"), f"Gesperrt war nur die Setup-Datei: {dateien}")
 
 
 if __name__ == "__main__":
