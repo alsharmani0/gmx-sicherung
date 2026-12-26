@@ -112,7 +112,7 @@ def nachgebautes_gmx():
     los("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=imap.gmx.net", "-addext",
         "subjectAltName=DNS:imap.gmx.net", "-addext", "keyUsage=critical,digitalSignature,keyCertSign",
         "-keyout", ordner / "k.pem", "-out", ordner / "z.pem")
-    ps(f"Import-Certificate -FilePath '{ordner / 'z.pem'}' -CertStoreLocation Cert:\\LocalMachine\\Root | Out-Null")
+    los("certutil", "-f", "-addstore", "Root", ordner / "z.pem")
     with open(r"C:\Windows\System32\drivers\etc\hosts", "a") as hosts:
         hosts.write("\n127.0.0.1 imap.gmx.net\n")
     kontext = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -136,6 +136,7 @@ def alles_da(server):
 
 def main():
     assert os.environ.get("GITHUB_ACTIONS"), "nur in GitHub Actions"
+    os.environ.pop("PSModulePath", None)        # kommt von der PowerShell 7 des Ablaufs, auf einem normalen PC fehlt es
     server = nachgebautes_gmx()
     laufwerk("ntfs.vhdx", "S", "ntfs", "Sicherung")
     laufwerk("fat.vhdx", "T", "fat32", "Stick")

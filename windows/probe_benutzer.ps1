@@ -35,7 +35,7 @@ Path("C:/probe/aus/ergebnis.txt").write_text(ergebnis, "utf-8")
 New-Item C:\probe\aus -ItemType Directory | Out-Null
 icacls C:\probe\aus /grant "probe:(OI)(CI)M" | Out-Null
 function Als-Benutzer($datei, $argumente) {
-  $p = Start-Process $datei $argumente -Credential $konto -LoadUserProfile -WorkingDirectory C:\probe -PassThru
+  $p = Start-Process $datei $argumente -Credential $konto -LoadUserProfile -UseNewEnvironment -WorkingDirectory C:\probe -PassThru
   if (-not $p.WaitForExit(180000)) { throw "$datei haengt" }
 }
 Als-Benutzer 'C:\probe\GMX-Sicherung-Setup.exe' '/VERYSILENT /SUPPRESSMSGBOXES'

@@ -39,7 +39,7 @@ jobs:
       - name: Paket füllen
         run: |
           $quelle = Split-Path "${{ steps.python.outputs.python-path }}"
-          robocopy $quelle paket\python /E /NFL /NDL /NJH /NP /XD test idlelib include libs Doc Tools Scripts site-packages ensurepip turtledemo __pycache__ /XF *.pdb NEWS.txt
+          robocopy $quelle paket\python /E /NFL /NDL /NJH /NP /XD test idlelib include libs Doc Tools Scripts site-packages ensurepip turtledemo pydoc_data demos nmake __pycache__ /XF *.pdb *.lib *.sh NEWS.txt python-*.exe _test*.pyd _ctypes_test.pyd turtle.py
           if ($LASTEXITCODE -ge 8) { exit 1 }
           Copy-Item gmx_sicherung.py, gmx_fenster.py, symbol.ico, windows\Starten.cmd paket
           foreach ($datei in 'python314.dll', 'vcruntime140.dll', 'LICENSE.txt') { if (-not (Test-Path "paket\python\$datei")) { throw "$datei fehlt" } }
