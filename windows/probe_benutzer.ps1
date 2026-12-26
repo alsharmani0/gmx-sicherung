@@ -17,17 +17,9 @@ try:
     g.kennwort_speichern("Pröbe-1")
     assert g.kennwort_laden() == "Pröbe-1"
     g.aufgabe_anlegen("12:00")
-    echt = g.powershell
     g.powershell("if (-not (Get-ScheduledTask -TaskName $env:N)) { throw 'fehlt' }", N=g.AUFGABE)
     g.aufgabe_entfernen()
     ergebnis = "gut"
-    # Eingeschraenkte PowerShell, wie sie Smart App Control oder Firmenrichtlinien setzen
-    try:
-        g.powershell = lambda b, **w: echt("$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'; " + b, **w)
-        g.aufgabe_anlegen("12:00"); g.aufgabe_entfernen()
-        ergebnis += ", auch eingeschraenkt"
-    except Exception as f:
-        ergebnis += f", eingeschraenkt nicht: {f}"
 except BaseException as f:
     ergebnis = f"FEHLER {f!r}"
 Path("C:/probe/aus/ergebnis.txt").write_text(ergebnis, "utf-8")

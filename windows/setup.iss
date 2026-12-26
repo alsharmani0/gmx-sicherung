@@ -16,7 +16,6 @@ PrivilegesRequired=lowest
 DefaultDirName={%USERPROFILE}\GMX-Sicherung
 DisableDirPage=yes
 DisableProgramGroupPage=yes
-DisableReadyPage=yes
 DisableFinishedPage=yes
 CloseApplications=force
 RestartApplications=no
@@ -45,6 +44,14 @@ Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\gmx_fenster.py"""; Wo
 
 [UninstallRun]
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\gmx_sicherung.py"" entfernen"; WorkingDir: "{app}"; Flags: waituntilterminated; RunOnceId: "entfernen"
+
+; Es gibt nichts auszuwaehlen, also klickt das Setup selbst auf "Installieren".
+[Code]
+procedure CurPageChanged(Seite: Integer);
+begin
+  if (Seite = wpReady) and not WizardSilent then
+    PostMessage(WizardForm.NextButton.Handle, $F5, 0, 0);
+end;
 
 ; Nur eigene Dateien, einzeln genannt. Nie den ganzen Ordner: Es koennte ja jemand etwas hineingelegt haben.
 [UninstallDelete]

@@ -143,10 +143,10 @@ def main():
 
     # 1. Setup-Datei doppelklicken: Es darf keine Frage kommen, danach steht das Fenster da
     subprocess.Popen([str(HIER / "ausgabe" / "GMX-Sicherung-Setup.exe")])
-    for n in range(4):
-        time.sleep(1.5)
+    for n in range(3):
+        time.sleep(1)
         bild(f"1-setup-{n}")
-    warte(fenster, "Setup läuft ohne Rückfrage durch und öffnet das Fenster", 120)
+    warte(fenster, "Setup läuft ohne Rückfrage durch und öffnet das Fenster", 40)
     time.sleep(3)
     bild("2-formular")
     for ort in (Path(os.environ["USERPROFILE"]) / "Desktop", Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs"):
