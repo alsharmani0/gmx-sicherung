@@ -26,7 +26,7 @@ def main():
     p.laufwerk("ntfs.vhdx", "S", "ntfs", "Sicherung")
 
     zipfile.ZipFile(HIER / "ausgabe" / "GMX-Sicherung.zip").extractall(ZIP)
-    schlecht = ps(f"Get-ChildItem -Recurse -LiteralPath '{ZIP}' -Include *.exe, *.dll, *.pyd | "
+    schlecht = ps(f"Get-ChildItem -Recurse -File -LiteralPath '{ZIP}' | Where-Object Extension -in '.exe', '.dll', '.pyd' | "
                   "Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne 'Valid' } | ForEach-Object Name")
     pruefe(not schlecht, f"Alle Programmdateien sind gültig signiert {schlecht}")
 
