@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          python-version: "3.13"
       - run: tzutil /s "W. Europe Standard Time"
       - run: python -X utf8 -W ignore -m unittest ${{ matrix.teil }}
 
@@ -34,17 +34,20 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      # 3.13, nicht neuer: Bei 3.14 sind die Dateien von Tcl/Tk nicht signiert, Smart App Control sperrt dann das Fenster.
       - uses: actions/setup-python@v7
         id: python
         with:
-          python-version: "3.14"
+          python-version: "3.13"
       - name: Paket füllen
         run: |
           $quelle = Split-Path "${{ steps.python.outputs.python-path }}"
           robocopy $quelle paket\python /E /NFL /NDL /NJH /NP /XD test idlelib include libs Doc Tools Scripts site-packages ensurepip turtledemo pydoc_data demos nmake __pycache__ /XF *.pdb *.lib *.sh NEWS.txt python-*.exe _test*.pyd _ctypes_test.pyd turtle.py
           if ($LASTEXITCODE -ge 8) { exit 1 }
           Copy-Item gmx_sicherung.py, gmx_fenster.py, symbol.ico, windows\Starten.cmd, windows\Entfernen.cmd paket
-          foreach ($datei in 'python314.dll', 'vcruntime140.dll', 'LICENSE.txt') { if (-not (Test-Path "paket\python\$datei")) { throw "$datei fehlt" } }
+          foreach ($datei in 'python313.dll', 'vcruntime140.dll', 'LICENSE.txt') { if (-not (Test-Path "paket\python\$datei")) { throw "$datei fehlt" } }
+          $offen = Get-ChildItem paket -Recurse -File | Where-Object Extension -in '.exe', '.dll', '.pyd' | Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -ne 'Valid' }
+          if ($offen) { throw "Ohne gültige Signatur: $($offen.Name)" }
           exit 0
       - name: Setup-Datei bauen
         run: |
@@ -61,7 +64,7 @@ jobs:
   probe:
     name: probe ${{ matrix.name }}
     needs: bauen
-    runs-on: windows-latest
+    runs-on: ${{ matrix.rechner || 'windows-latest' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -73,11 +76,15 @@ jobs:
             befehl: python -m pip install --quiet pyautogui pillow; python -X utf8 -W ignore windows\probe_pflege.py
           - name: ohne-administratorrechte
             befehl: .\windows\probe_benutzer.ps1
+          - name: mit-smart-app-control
+            rechner: windows-11-arm         # Nur hier läuft Windows 11, auf den anderen ein Windows Server ohne diese Sperre
+            befehl: python -m pip install --quiet pyautogui pillow; python -X utf8 -W ignore windows\probe_sperre.py
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.14"
+          python-version: "3.13"
+          architecture: x64
       - uses: actions/download-artifact@v8
         with:
           name: ausgabe
