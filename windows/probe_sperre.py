@@ -1,6 +1,5 @@
 """Dritte Probe: ZIP-Fassung unter Windows 11 mit eingeschaltetem Smart App Control, von Einrichten bis Entfernen."""
 
-import ctypes
 import os
 import subprocess
 import time
@@ -20,15 +19,10 @@ def gesperrt():
               "-ErrorAction SilentlyContinue | ForEach-Object Message")
 
 
-def nach_vorn():
-    """Auf diesem Rechner darf ein fremder Prozess kein Fenster nach vorn holen. Dass es sonst vorn liegt, prüft probe.py."""
-    davor = ctypes.create_unicode_buffer(200)
-    user32.GetWindowTextW(user32.GetForegroundWindow(), davor, 200)
-    pyautogui.press("alt")
-    user32.SetForegroundWindow(fenster())
-    time.sleep(0.5)
-    bild("s0-formular")
-    pruefe(user32.GetForegroundWindow() == fenster(), f"Fenster nach vorn geholt, davor war es „{davor.value}“")
+def bildschirm_frei():
+    """Der Testrechner zeigt bildschirmfüllend die Ersteinrichtung von Windows. Sie muss weg, sonst tippt die Probe dort hinein."""
+    ps("Get-Process WWAHost, UserOOBEBroker, CloudExperienceHost* -ErrorAction SilentlyContinue | Stop-Process -Force")
+    time.sleep(2)
 
 
 def lauf(text):
@@ -56,10 +50,16 @@ def main():
     except OSError as fehler:
         pruefe(fehler.winerror == 4551, f"Gegenprobe: Die Sperre greift bei der Setup-Datei ({fehler.winerror})")
 
+    bildschirm_frei()
     os.startfile(ZIP / "Starten.cmd")
     warte(fenster, "Starten.cmd öffnet das Fenster")
     time.sleep(3)
-    nach_vorn()
+    if user32.GetForegroundWindow() != fenster():       # Ohne vorherigen Klick lässt Windows das Fenster manchmal hinten
+        pyautogui.press("alt")
+        user32.SetForegroundWindow(fenster())
+        time.sleep(0.5)
+    bild("s0-formular")
+    pruefe(user32.GetForegroundWindow() == fenster(), "Das Fenster liegt vorn")
     pyautogui.write("test@gmx.de", 0.02)
     pyautogui.press("tab")
     pyautogui.write(p.KENNWORT, 0.02)
