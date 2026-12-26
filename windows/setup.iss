@@ -33,11 +33,13 @@ Name: "de"; MessagesFile: "compiler:Languages\German.isl"
 Type: filesandordirs; Name: "{app}\python"
 
 [Files]
-Source: "paket\*"; DestDir: "{app}"; Excludes: "Starten.cmd"; Flags: recursesubdirs ignoreversion
+Source: "paket\*"; DestDir: "{app}"; Excludes: "Starten.cmd,Entfernen.cmd"; Flags: recursesubdirs ignoreversion
 
 [Icons]
 Name: "{autodesktop}\GMX-Sicherung"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\gmx_fenster.py"""; WorkingDir: "{app}"; IconFilename: "{app}\symbol.ico"; AppUserModelID: "GMX-Sicherung"
 Name: "{autoprograms}\GMX-Sicherung"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\gmx_fenster.py"""; WorkingDir: "{app}"; IconFilename: "{app}\symbol.ico"; AppUserModelID: "GMX-Sicherung"
+; Bemerkt nach jeder Anmeldung, wenn die taegliche Sicherung ausbleibt.
+Name: "{userstartup}\GMX-Sicherung"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\gmx_sicherung.py"" nachsehen"; WorkingDir: "{app}"; IconFilename: "{app}\symbol.ico"
 
 [Run]
 Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\gmx_fenster.py"""; WorkingDir: "{app}"; Flags: nowait skipifsilent

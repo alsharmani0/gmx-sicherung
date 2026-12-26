@@ -12,7 +12,7 @@ Für Windows 10 und 11. Bei GMX wird nur gelesen, nichts gelöscht oder verschob
    - *Account verwalten* > *Login & Sicherheit* > *App-Passwörter* > neues anlegen und kopieren
 3. **GMX-Adresse und App-Passwort eintragen, Laufwerk auswählen, „Einrichten und sichern“ anklicken.**
 
-Steht im Fenster „Alles gesichert“, ist alles fertig. Beim ersten Mal kann das Stunden dauern. Das Fenster kann
+Mehr ist nicht zu tun. Steht im Fenster „Alles gesichert“, ist alles fertig. Beim ersten Mal kann das Stunden dauern. Das Fenster kann
 zu, der PC muss an bleiben.
 
 ![Das Fenster](windows/fenster.png)
@@ -33,13 +33,15 @@ zu, der PC muss an bleiben.
 
 ## Wenn Windows die Datei ganz blockiert
 
-Ist „Smart App Control“ an, lässt Windows 11 Setup-Dateien ohne gekaufte Signatur nicht zu. Dann die
-[ZIP-Datei](https://github.com/alsharmani0/gmx-sicherung/releases/latest/download/GMX-Sicherung.zip) laden, mit
-Rechtsklick > *Alle extrahieren* an einen festen Ort entpacken und dort `Starten.cmd` doppelklicken. Der Ordner muss
-liegen bleiben.
+Ist „Smart App Control“ an, lässt Windows 11 Setup-Dateien ohne gekaufte Signatur nicht zu. Dann geht es ohne Setup:
+
+1. [ZIP-Datei](https://github.com/alsharmani0/gmx-sicherung/releases/latest/download/GMX-Sicherung.zip) laden.
+   Rechtsklick > *Eigenschaften* > unten *Zulassen* anhaken > *OK*.
+2. Rechtsklick > *Alle extrahieren*, an einen Ort, an dem der Ordner bleiben kann.
+3. Darin `Starten.cmd` doppelklicken. Zum Entfernen erst `Entfernen.cmd` starten, dann den Ordner löschen.
 
 ## Für Entwickler
 
 Python ab 3.9 ohne weitere Pakete. `gmx_sicherung.py` sichert, `gmx_fenster.py` ist das Fenster. Tests:
 `python3 -m unittest`. GitHub Actions baut die Setup-Datei und bedient sie auf Windows mit Maus und Tastatur gegen
-einen nachgebauten Mailserver (`windows/probe.py`). Eine neue Fassung entsteht mit einem Tag wie `v1.1`.
+einen nachgebauten Mailserver (`windows/probe*.p*`). Eine neue Fassung entsteht mit einem Tag wie `v1.1`.

@@ -2,6 +2,7 @@
 
     gmx_sicherung.py sichern       sichert jetzt (nur, was noch fehlt)
     gmx_sicherung.py entfernen     löscht Aufgabe und Zugang, die Mails bleiben
+    gmx_sicherung.py nachsehen     meldet sich, wenn die tägliche Sicherung ausbleibt (Autostart)
 
 Eingerichtet und bedient wird es über das Fenster in gmx_fenster.py.
 
@@ -45,7 +46,7 @@ from pathlib import Path
 SERVER = "imap.gmx.net"
 PORT = 993
 WINDOWS = os.name == "nt"
-AUFGABE = "GMX-Sicherung"
+AUFGABE = f"GMX-Sicherung {os.environ.get('USERNAME', '')}".strip()    # je Windows-Konto eine eigene
 
 # Bewusst nicht %LOCALAPPDATA%: Python aus dem Microsoft Store leitet Schreibzugriffe dort um.
 PROGRAMM = Path.home() / "GMX-Sicherung"
@@ -56,6 +57,7 @@ ABRISSE_BIS_ABBRUCH = 3            # so viele Mails hintereinander dürfen an Ab
 RESERVE = 500 * 1024 * 1024        # so viel Platz bleibt auf dem Laufwerk frei
 DURCHGAENGE = 4                    # so oft wird nachgesehen, bis sich im Postfach nichts mehr ändert
 PRUEFTAGE = 30                     # in so vielen Tagen wird jede gesicherte Datei einmal nachgelesen
+LAUFWERK_SUCHEN = 30               # so oft wird alle 10 Sekunden nach einem fehlenden Laufwerk gesehen
 WARNUNG_NACH_TAGEN = 3             # so lange scheitert die tägliche Sicherung still
 
 zustand = {}                       # was die Sicherung gerade tut, siehe herzschlag()
@@ -765,14 +767,14 @@ def sichern(einstellungen, kennwort):
         if len(fehler) > 200:
             text.append(f"... und {len(fehler) - 200} weitere")
     berichtet = ablage.bericht("\n".join(text) + "\n")
-    zustand.update(neu=lauf.neu, gesamt=gesamt, verloren=verloren, probleme=len(fehler))
+    zustand.update(neu=lauf.neu, gesamt=gesamt, verloren=verloren, probleme=len(fehler), bericht=berichtet)
     for f in fehler[:20]:
         log.warning("%s", f)
     log.info("Ergebnis: %s. Neu gesichert: %s, insgesamt: %s, Probleme: %s", ergebnis, lauf.neu, gesamt,
              len(fehler) + bool(abbruch))
     if abbruch:
         raise abbruch
-    return not fehler and berichtet
+    return not fehler
 
 
 @contextlib.contextmanager
@@ -798,8 +800,16 @@ def _zustand_schreiben():
     os.replace(teil, PROGRAMM / "zustand.json")
 
 
+def zustand_lesen():
+    try:
+        stand = json.loads((PROGRAMM / "zustand.json").read_text("utf-8"))
+        return stand if isinstance(stand, dict) else {}
+    except (OSError, ValueError):
+        return None          # wird gerade geschrieben oder gibt es noch nicht
+
+
 @contextlib.contextmanager
-def herzschlag():
+def herzschlag(kennung):
     """Schreibt jede Sekunde nach zustand.json, wie weit die Sicherung ist. Das Fenster liest dort mit."""
     fertig = threading.Event()
 
@@ -810,8 +820,10 @@ def herzschlag():
             if fertig.wait(1):
                 return
 
+    alt = zustand_lesen() or {}
     zustand.clear()
-    zustand.update(laeuft=True, beginn=time.time(), schritt="Sicherung startet")
+    zustand.update(verloren=alt.get("verloren", 0) if alt.get("kennung") == kennung else 0)
+    zustand.update(kennung=kennung, laeuft=True, beginn=time.time(), schritt="Sicherung startet")
     faden = threading.Thread(target=schlagen, daemon=True)
     faden.start()
     try:
@@ -889,17 +901,33 @@ def kennwort_laden():
 
 def powershell(befehl, **werte):
     """Werte gehen als Umgebungsvariablen hinein, damit Sonderzeichen in Pfaden nichts anrichten."""
-    lauf = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                           "$ErrorActionPreference = 'Stop'; " + befehl],
-                          env={**os.environ, **werte}, capture_output=True, text=True,
-                          encoding="oem", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        lauf = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                               "$ErrorActionPreference = 'Stop'; " + befehl],
+                              env={**os.environ, **werte}, capture_output=True, text=True, timeout=120,
+                              encoding="oem", errors="replace", creationflags=subprocess.CREATE_NO_WINDOW)
+    except subprocess.TimeoutExpired as fehler:
+        raise Abbruch("Windows antwortet nicht. Bitte den PC neu starten und es noch einmal versuchen.") from fehler
     if lauf.returncode:
         raise Abbruch("Windows hat einen Schritt abgelehnt: " + " ".join(lauf.stderr.split())[:400])
+    return lauf.stdout.strip()
 
 
 def pythonw():
     ohne_konsole = Path(sys.executable).with_name("pythonw.exe")
     return str(ohne_konsole if ohne_konsole.exists() else sys.executable)
+
+
+def _aktion():
+    return {"GMX_PY": pythonw(), "GMX_ARG": f'"{Path(__file__).resolve()}" sichern --automatisch', "GMX_NAME": AUFGABE}
+
+
+def aufgabe_pflegen(uhrzeit):
+    """Legt die Aufgabe neu an, wenn sie fehlt, abgeschaltet ist oder auf ein altes Programm zeigt."""
+    if powershell("$a = Get-ScheduledTask | Where-Object TaskName -eq $env:GMX_NAME; "
+                  "if ($a -and $a.State -ne 'Disabled' -and $a.Actions[0].Execute -eq $env:GMX_PY "
+                  "-and $a.Actions[0].Arguments -eq $env:GMX_ARG) { 'gut' }", **_aktion()) != "gut":
+        aufgabe_anlegen(uhrzeit)
 
 
 def aufgabe_anlegen(uhrzeit):
@@ -913,8 +941,7 @@ def aufgabe_anlegen(uhrzeit):
         "$p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited; "
         "Register-ScheduledTask -TaskName $env:GMX_NAME -Action $a -Trigger $t -Settings $s -Principal $p -Force "
         "| Out-Null",
-        GMX_PY=pythonw(), GMX_ARG=f'"{Path(__file__).resolve()}" sichern --automatisch',
-        GMX_DIR=str(PROGRAMM), GMX_ZEIT=uhrzeit, GMX_NAME=AUFGABE)
+        GMX_DIR=str(PROGRAMM), GMX_ZEIT=uhrzeit, **_aktion())
 
 
 def aufgabe_starten():
@@ -934,11 +961,11 @@ def fenster_zeigen():
 class _Laufwerk:
     """Ein angeschlossenes Laufwerk, wie es im Fenster zur Auswahl steht."""
 
-    def __init__(self, wurzel, name="", dateisystem="", frei=None):
-        self.wurzel, self.dateisystem, self.frei = wurzel, dateisystem, frei
+    def __init__(self, wurzel, name="", dateisystem="", frei=None, netz=False):
+        self.wurzel, self.dateisystem, self.frei, self.netz = wurzel, dateisystem, frei, netz
         self.name = name or "Laufwerk"
         self.system = wurzel[:2].upper() == os.environ.get("SystemDrive", "C:").upper()
-        self.geeignet = frei is not None and not self.dateisystem.upper().startswith("FAT")
+        self.fat = dateisystem.upper().startswith("FAT")
 
 
 def laufwerk_ansehen(wurzel):
@@ -953,7 +980,7 @@ def laufwerk_ansehen(wurzel):
         frei = shutil.disk_usage(wurzel).free
     except OSError:
         frei = None
-    return _Laufwerk(wurzel, name.value, system.value, frei)
+    return _Laufwerk(wurzel, name.value, system.value, frei, ctypes.windll.kernel32.GetDriveTypeW(wurzel) == 4)
 
 
 def laufwerksbuchstaben():
@@ -972,7 +999,7 @@ def ziel_pruefen(ziel, adresse):
         raise ZielFehler("Bitte ein Laufwerk oder einen Ordner auswählen.")
     if len(str(ziel)) > 100:
         raise ZielFehler("Der Pfad ist zu lang für Windows. Bitte höchstens 100 Zeichen.")
-    if ziel == PROGRAMM or PROGRAMM in ziel.parents:
+    if {PROGRAMM, Path(__file__).resolve().parent} & {ziel, *ziel.parents}:
         raise ZielFehler("In diesem Ordner liegt das Programm. Bitte einen anderen auswählen.")
     marke = Ablage(ziel, "").marke
     try:
@@ -983,7 +1010,7 @@ def ziel_pruefen(ziel, adresse):
             return alt["kennung"]
         if not Path(ziel.anchor).exists():
             raise ZielFehler(f"Das Laufwerk {ziel.anchor} ist nicht da.")
-        if laufwerk_ansehen(ziel.anchor).dateisystem.upper().startswith("FAT"):
+        if laufwerk_ansehen(ziel.anchor).fat:
             raise ZielFehler(f"Das Laufwerk {ziel.anchor} ist mit FAT32 formatiert. Dort passen zu wenige Dateien in "
                              "einen Ordner. Bitte ein Laufwerk mit NTFS oder exFAT nehmen.")
         # Nach einem Abbruch beim Anlegen darf ein leerer Ordner _verwaltung übrig sein.
@@ -1001,9 +1028,9 @@ def ziel_finden(einstellungen):
     for wurzel in (ziel.anchor, *laufwerksbuchstaben()):
         kandidat = Path(wurzel, *ziel.parts[1:])
         with contextlib.suppress(ZielFehler):
-            Ablage(kandidat, einstellungen["kennung"]).pruefen()
+            Ablage(kandidat, einstellungen["kennung"])._kennung_pruefen()
             return str(kandidat)
-    return str(ziel)
+    return None
 
 
 def ziel_anlegen(ziel, adresse):
@@ -1033,68 +1060,97 @@ def einrichten(adresse, ziel, kennwort, uhrzeit="12:00", melden=lambda text: Non
         raise Abbruch("Bitte die ganze GMX-Adresse eingeben.")
     if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", uhrzeit):
         raise Abbruch("Bitte die Uhrzeit so angeben: 12:00")
-    ziel_pruefen(ziel, adresse)
-    melden("Anmeldung bei GMX")
-    kennwort = kennwort.strip() or kennwort_laden()
-    postfach = Postfach(adresse, kennwort, geduldig=False)
-    try:
-        postfach.verbinden()
-        postfach.ordnerliste()
-    finally:
-        postfach.trennen()
-    melden("Tägliche Sicherung wird angelegt")
-    einstellungen = {"adresse": adresse, "ziel": str(ziel), "kennung": ziel_anlegen(ziel, adresse), "uhrzeit": uhrzeit}
-    Ablage(ziel, einstellungen["kennung"]).pruefen()
-    kennwort_speichern(kennwort)
-    ersetzen(PROGRAMM / "einstellungen.json", json.dumps(einstellungen, ensure_ascii=False, indent=2).encode("utf-8"))
-    aufgabe_anlegen(uhrzeit)
+    with sperre("laeuft.lock", "Gerade läuft eine Sicherung. Bitte warten, bis sie fertig ist."):
+        ziel_pruefen(ziel, adresse)
+        melden("Anmeldung bei GMX")
+        kennwort = kennwort.strip() or kennwort_laden()
+        postfach = Postfach(adresse, kennwort, geduldig=False)
+        try:
+            postfach.verbinden()
+            postfach.ordnerliste()
+        finally:
+            postfach.trennen()
+        melden("Tägliche Sicherung wird angelegt")
+        einstellungen = {"adresse": adresse, "ziel": str(ziel), "kennung": ziel_anlegen(ziel, adresse), "uhrzeit": uhrzeit}
+        Ablage(ziel, einstellungen["kennung"]).pruefen()
+        aufgabe_anlegen(uhrzeit)
+        kennwort_speichern(kennwort)
+        ersetzen(PROGRAMM / "einstellungen.json", json.dumps(einstellungen, ensure_ascii=False, indent=2).encode("utf-8"))
 
 
 def befehl_sichern(automatisch):
+    kennung = None
     try:
-        einstellungen = einstellungen_laden()
-        with sperre("laeuft.lock", "Es läuft schon eine Sicherung."), herzschlag(), wach():
-            if automatisch:       # Nach dem Aufwachen braucht ein Netzlaufwerk manchmal etwas.
-                for _ in range(5):
-                    einstellungen["ziel"] = ziel_finden(einstellungen)
-                    try:
-                        Ablage(einstellungen["ziel"], einstellungen["kennung"]).pruefen()
-                        break
-                    except ZielFehler as fehler:
-                        zustand.update(schritt=str(fehler))
-                        time.sleep(60)
-            vollstaendig = sichern(einstellungen, kennwort_laden())
-            if vollstaendig:
-                (PROGRAMM / "letzter_erfolg").touch()
-        if automatisch and not vollstaendig:
-            warnen()
+        with sperre("laeuft.lock", "Es läuft schon eine Sicherung."):
+            einstellungen = einstellungen_laden()
+            kennung = einstellungen["kennung"]
+            with herzschlag(kennung), wach():
+                vorher_verloren = zustand["verloren"]
+                if automatisch:       # Nach dem Aufwachen braucht ein Netzlaufwerk manchmal etwas.
+                    for _ in range(LAUFWERK_SUCHEN):
+                        gefunden = ziel_finden(einstellungen)
+                        if gefunden:
+                            einstellungen["ziel"] = gefunden
+                            break
+                        zustand.update(schritt=f"Das Laufwerk mit {einstellungen['ziel']} ist nicht da. Bitte anschließen, "
+                                               "dann geht es von selbst weiter.")
+                        time.sleep(10)
+                vollstaendig = sichern(einstellungen, kennwort_laden())
+                if vollstaendig:
+                    with contextlib.suppress(OSError):
+                        ersetzen(PROGRAMM / "letzter_erfolg", kennung.encode("ascii"))
+        if automatisch and zustand["verloren"] > vorher_verloren:
+            fenster_zeigen()          # sofort, aber nicht jeden Tag wieder
+        elif automatisch and not vollstaendig:
+            warnen(kennung)
         return 0 if vollstaendig else 1
     except Exception as fehler:
         if automatisch and not isinstance(fehler, LaeuftSchon):
-            warnen()
+            warnen(kennung)
         raise
 
 
-def letzter_erfolg():
-    """Zeitpunkt der letzten vollständigen Sicherung in Sekunden oder None."""
+def letzter_erfolg(kennung):
+    """Zeitpunkt der letzten vollständigen Sicherung in diesen Ordner in Sekunden oder None."""
+    datei = PROGRAMM / "letzter_erfolg"
     try:
-        return (PROGRAMM / "letzter_erfolg").stat().st_mtime
-    except OSError:
+        return datei.stat().st_mtime if datei.read_text("ascii") == kennung else None
+    except (OSError, ValueError):
         return None
 
 
-def warnen():
+def warnen(kennung):
     """Öffnet das Fenster, aber erst, wenn es mehrere Tage nicht geklappt hat."""
-    if time.time() - (letzter_erfolg() or 0) >= WARNUNG_NACH_TAGEN * 86400:
+    if time.time() - (letzter_erfolg(kennung) or 0) >= WARNUNG_NACH_TAGEN * 86400:
         fenster_zeigen()
 
 
+def nachsehen():
+    """Läuft bei jeder Anmeldung. Bemerkt auch, wenn die Windows-Aufgabe gar nicht mehr startet."""
+    time.sleep(3600)         # nach dem Urlaub darf die Sicherung erst nachgeholt werden
+    try:
+        einstellungen = einstellungen_laden()
+    except Abbruch:
+        return 0
+    with contextlib.suppress(Abbruch):
+        aufgabe_pflegen(einstellungen["uhrzeit"])
+    stand = zustand_lesen() or {}
+    if not (stand.get("laeuft") and time.time() - stand.get("zeit", 0) < 60):
+        warnen(einstellungen["kennung"])
+    return 0
+
+
 def entfernen():
-    if WINDOWS:
-        aufgabe_entfernen()
     for name in ("zugang.bin", "einstellungen.json"):
         with contextlib.suppress(FileNotFoundError):
             (PROGRAMM / name).unlink()
+    if WINDOWS:
+        aufgabe_entfernen()
+        # Offenes Fenster und Autostart beenden, sonst bleiben Dateien liegen.
+        powershell("Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $env:GMX_ICH -and $_.ExecutablePath "
+                   "-and [IO.Path]::GetDirectoryName($_.ExecutablePath) -eq $env:GMX_DIR } | "
+                   "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }",
+                   GMX_ICH=str(os.getpid()), GMX_DIR=str(Path(sys.executable).parent))
     print("Aufgabe und Zugang sind gelöscht. Die gesicherten Mails liegen weiter auf dem Laufwerk.\n"
           "Bitte auch das App-Passwort bei GMX löschen.")
     return 0
@@ -1103,14 +1159,16 @@ def entfernen():
 def protokoll_oeffnen(name):
     PROGRAMM.mkdir(parents=True, exist_ok=True)
     log.setLevel(logging.INFO)
-    datei = logging.handlers.RotatingFileHandler(PROGRAMM / name, maxBytes=1_000_000, backupCount=2, encoding="utf-8")
+    # delay: Lässt sich die Datei nicht öffnen, wird trotzdem gesichert, nur ohne Protokoll.
+    datei = logging.handlers.RotatingFileHandler(PROGRAMM / name, maxBytes=1_000_000, backupCount=2, encoding="utf-8",
+                                                 delay=True)
     datei.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
     log.addHandler(datei)
 
 
 def main(argumente=None):
     parser = argparse.ArgumentParser(description="Sichert alle E-Mails eines GMX-Postfachs als .eml-Dateien.")
-    parser.add_argument("befehl", choices=("sichern", "entfernen"))
+    parser.add_argument("befehl", choices=("sichern", "entfernen", "nachsehen"))
     parser.add_argument("--automatisch", action="store_true", help=argparse.SUPPRESS)
     wahl = parser.parse_args(argumente)
 
@@ -1122,7 +1180,7 @@ def main(argumente=None):
         konsole.setFormatter(logging.Formatter("%(message)s"))
         log.addHandler(konsole)
     try:
-        return {"entfernen": entfernen,
+        return {"entfernen": entfernen, "nachsehen": nachsehen,
                 "sichern": lambda: befehl_sichern(wahl.automatisch)}[wahl.befehl]()
     except Abbruch as fehler:
         log.error("ABGEBROCHEN: %s", fehler)

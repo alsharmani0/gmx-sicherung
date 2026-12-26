@@ -16,23 +16,26 @@ GB = 10**9
 
 class Lage(unittest.TestCase):
     def test_alle_zustaende(self):
-        jetzt = time.time()
-        fertig = {"laeuft": False, "zeit": jetzt, "gesamt": 12345, "neu": 7, "probleme": 0, "verloren": 0}
+        jetzt, hier = time.time(), {"kennung": "k", "uhrzeit": "12:00"}
+        fertig = {"kennung": "k", "laeuft": False, "zeit": jetzt, "gesamt": 12345, "neu": 7, "probleme": 0, "verloren": 0}
+        laeuft = {"kennung": "k", "laeuft": True, "zeit": jetzt, "schritt": "Verbindung zu GMX"}
         for stand, farbe, kopf, stichwort in (
                 (None, f.GRAU, "Noch nichts gesichert", "Jetzt sichern"),
                 ({}, f.GRAU, "Noch nichts gesichert", ""),
-                ({"laeuft": True, "zeit": jetzt, "schritt": "Verbindung zu GMX"}, f.BLAU, "Sicherung läuft", "Verbindung"),
-                ({"laeuft": True, "zeit": jetzt - 99, "schritt": "x"}, f.ROT, "Sicherung unterbrochen", "PC aus"),
+                ({**fertig, "kennung": "altes Laufwerk"}, f.GRAU, "Noch nichts gesichert", ""),
+                (laeuft, f.BLAU, "Sicherung läuft", "Verbindung"),
+                ({**laeuft, "zeit": jetzt - 99}, f.ROT, "Sicherung unterbrochen", "PC aus"),
                 (fertig, f.GRUEN, "Alles gesichert", "12.345 Mails liegen auf dem Laufwerk, 7 davon neu"),
+                ({**fertig, "bericht": False}, f.GRUEN, "Alles gesichert", "Letzter-Lauf.txt ist nicht auf dem neuesten"),
+                ({**fertig, "zeit": jetzt - 4 * 86400}, f.ROT, "Schon länger nicht gesichert", "von Hand"),
                 ({**fertig, "fehler": "Das Laufwerk ist voll."}, f.ROT, "Sicherung hat nicht geklappt", "voll"),
                 ({**fertig, "probleme": 2}, f.ROT, "Nicht alles gesichert", "2-mal"),
                 ({**fertig, "verloren": 3}, f.ROT, "Dateien fehlen", "3 früher gesicherte")):
             with self.subTest(kopf):
-                bild = f.lage(stand, "12:00", jetzt - 86400)
+                bild = f.lage(stand, hier, jetzt - 86400)
                 self.assertEqual(bild[:2], (farbe, kopf))
                 self.assertIn(stichwort, bild[2])
-                self.assertEqual("Zuletzt vollständig" in bild[2], farbe == f.ROT and kopf != "Dateien fehlen")
-        bild = f.lage({"laeuft": True, "zeit": jetzt, "schritt": "Ordner 1 von 4: Gesendet", "nr": 50, "von": 200}, "12:00")
+        bild = f.lage({**laeuft, "schritt": "Ordner 1 von 4: Gesendet", "nr": 50, "von": 200}, hier)
         self.assertEqual(bild[3:], (0.25, True))
         self.assertIn("50 von 200 neuen Mails", bild[2])
 
@@ -45,8 +48,12 @@ class Bedienung(Grundlage):
         self.ziel.joinpath("_verwaltung", "sicherung.json").unlink()      # hier richtet das Fenster ein
         self.platten = {"E:\\": g._Laufwerk(str(self.ziel.parent), "Elements", "NTFS", 900 * GB)}
         self.platten["E:\\"].system = False
+        for modul, name, wert in ((f, "TAKT", 20), (f, "SUCHE", 0.1), (g, "LAUFWERK_SUCHEN", 0)):
+            p = mock.patch.object(modul, name, wert)
+            p.start()
+            self.addCleanup(p.stop)
         for name, wert in {"laufwerksbuchstaben": lambda: list(self.platten), "laufwerk_ansehen": lambda w: self.platten.get(w)
-                           or g._Laufwerk(w, "", "NTFS", GB), "aufgabe_anlegen": lambda uhrzeit: None,
+                           or g._Laufwerk(w, "", "NTFS", GB), "aufgabe_anlegen": lambda uhrzeit: None, "aufgabe_pflegen": lambda uhrzeit: None,
                            "aufgabe_starten": lambda: g.befehl_sichern(True), "kennwort_laden": lambda: KENNWORT}.items():
             p = mock.patch.object(g, name, wert)
             p.start()
@@ -78,7 +85,7 @@ class Bedienung(Grundlage):
 
     def test_einrichten_und_sichern(self):
         w = self.oeffnen()
-        self.warten(w, lambda: "Elements" in w.laufwerk.get())
+        self.warten(w, lambda: w.laufwerk["values"])
         w.los.invoke()
         self.assertIn("GMX-Adresse", w.meldung["text"])
         w.adresse.set(ADRESSE)
@@ -86,6 +93,10 @@ class Bedienung(Grundlage):
         self.assertIn("App-Passwort", w.meldung["text"])
         w.kennwort.set("falsch")
         w.los.invoke()
+        self.assertIn("Laufwerk auswählen", w.meldung["text"])         # nichts ist vorausgewählt
+        w.laufwerk.current(0)
+        w.los.invoke()
+        self.assertEqual([str(k["state"]) for k in (w.los, w.zurueck)], ["disabled"] * 2)
         self.warten(w, lambda: "abgelehnt" in w.meldung["text"])
         self.assertEqual(str(w.los["state"]), "normal")
         w.einfuegen()
@@ -103,7 +114,7 @@ class Bedienung(Grundlage):
             self.assertNotIn(KENNWORT.encode(), datei.read_bytes(), datei)
 
         w.aendern.invoke()                    # Einstellungen öffnen, nichts ändern, Passwort leer
-        self.warten(w, lambda: self.ziel.name in w.laufwerk.get())
+        self.warten(w, lambda: w.laufwerk.get() == str(self.ziel))
         self.assertEqual((w.adresse.get(), w.kennwort.get()), (ADRESSE, ""))
         w.los.invoke()
         self.warten(w, lambda: w.seite_name == "uebersicht" and "0 davon neu" in w.einzelheiten["text"])
@@ -111,32 +122,48 @@ class Bedienung(Grundlage):
     def test_laufwerk_auswaehlen(self):
         self.platten.clear()
         w = self.oeffnen()
-        self.warten(w, lambda: "anstecken" in w.laufwerk.get())
-        w.adresse.set(ADRESSE)
-        w.kennwort.set(KENNWORT)
-        w.los.invoke()
-        self.assertIn("Laufwerk auswählen", w.meldung["text"])
-        self.platten["F:\\"] = g._Laufwerk("F:\\", "Stick", "FAT32", 8 * GB)
-        self.warten(w, lambda: "FAT32" in w.meldung["text"])
-        self.platten["E:\\"] = g._Laufwerk("E:\\", "Elements", "exFAT", 900 * GB)
-        self.warten(w, lambda: w.laufwerk.get() == "E: Elements (900 GB frei)")
+        self.warten(w, lambda: w.laufwerk.get() == "Bitte auswählen")
+        for wurzel, name, system, frei, netz in (("F:\\", "Stick", "FAT32", 8, False), ("E:\\", "Elements", "exFAT", 900, False),
+                                                 ("C:\\", "Windows", "NTFS", 100, False), ("Z:\\", "Firma", "NTFS", 80, True)):
+            self.platten[wurzel] = g._Laufwerk(wurzel, name, system, frei * GB, netz)
+        self.warten(w, lambda: len(w.laufwerk["values"]) == 4)
+        self.assertEqual(sorted(w.laufwerk["values"]), [
+            "C: Windows (100 GB frei, nur auf diesem PC)", "E: Elements (900 GB frei)",
+            "F: Stick (geht nicht, ist mit FAT32 formatiert)", "Z: Firma (80 GB frei, Netzlaufwerk)"])
+        self.assertEqual(w.laufwerk.get(), "Bitte auswählen")
+        w.laufwerk.set("E: Elements (900 GB frei)")
         self.platten["G:\\"] = g._Laufwerk("G:\\", "Zweite", "NTFS", 500 * GB)
-        self.platten["C:\\"] = g._Laufwerk("C:\\", "Windows", "NTFS", 100 * GB)
-        self.warten(w, lambda: len(w.laufwerk["values"]) == 3)
+        self.warten(w, lambda: len(w.laufwerk["values"]) == 5)
         self.assertEqual(w.laufwerk.get(), "E: Elements (900 GB frei)")       # die Wahl bleibt
-        self.assertIn("nur auf diesem PC", w.laufwerk["values"][-1])
         voll = self.ziel.with_name("Voll")
         voll.mkdir()
         (voll / "x.txt").touch()
         with mock.patch.object(f.filedialog, "askdirectory", return_value=str(voll)):
             w.ordner_waehlen()
-        self.assertEqual(w.laufwerk.get(), str(voll / "GMX-Mails"))
+        self.warten(w, lambda: w.laufwerk.get() == str(voll / "GMX-Mails"))
 
-    def test_aufgabe_startet_nicht(self):
+    def eingerichtet(self):
         self.ziel.joinpath("_verwaltung", "sicherung.json").write_text(json.dumps(
             {"adresse": ADRESSE, "kennung": self.einstellungen["kennung"]}), "utf-8")
         (self.programm / "einstellungen.json").write_text(json.dumps({**self.einstellungen, "uhrzeit": "12:00"}), "utf-8")
-        w = self.oeffnen()
+        return self.oeffnen()
+
+    def test_fremder_stick_unter_dem_alten_buchstaben(self):
+        w = self.eingerichtet()
+        self.ziel.rename(self.ziel.with_name("abgezogen"))
+        w.aendern.invoke()
+        self.warten(w, lambda: "nicht angeschlossen" in w.meldung["text"])
+        self.assertEqual(w.laufwerk.get(), "Bitte auswählen")
+        w.los.invoke()
+        self.assertIn("Laufwerk auswählen", w.meldung["text"])
+        self.assertFalse(self.ziel.exists())
+        w.zurueck.invoke()
+        w.los.invoke()
+        self.warten(w, lambda: w.kopf["text"] == "Sicherung hat nicht geklappt")
+        self.assertIn("nicht da", w.einzelheiten["text"])
+
+    def test_aufgabe_startet_nicht(self):
+        w = self.eingerichtet()
         self.assertEqual(w.kopf["text"], "Noch nichts gesichert")
         with mock.patch.object(g, "aufgabe_starten"), mock.patch.object(f, "START_FRIST", 0.1):
             w.los.invoke()

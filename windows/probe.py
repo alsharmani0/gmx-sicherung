@@ -85,7 +85,7 @@ def zustand():
 
 
 def aufgabe(feld="State"):
-    return ps(f"(Get-ScheduledTask -TaskName '{TITEL}').{feld}")
+    return ps(f"(Get-ScheduledTask -TaskName '{g.AUFGABE}').{feld}")
 
 
 def ruhe():
@@ -154,8 +154,9 @@ def main():
     pyautogui.press("tab")
     pyautogui.write("falsch", 0.02)
     pyautogui.press("tab", 2, 0.1)
-    wurzeln = [w for w in g.laufwerksbuchstaben() if g.laufwerk_ansehen(w).geeignet and not g.laufwerk_ansehen(w).system]
-    print("Laufwerke:", [(w, vars(g.laufwerk_ansehen(w))) for w in g.laufwerksbuchstaben()])
+    platten = sorted((l for l in map(g.laufwerk_ansehen, g.laufwerksbuchstaben()) if l.frei is not None), key=lambda l: l.system)
+    wurzeln = [l.wurzel for l in platten]
+    pruefe([l.wurzel for l in platten if l.fat] == ["T:\\"], f"FAT32-Stick erkannt unter {wurzeln}")
     pyautogui.press("down")
     time.sleep(0.7)
     bild("3-laufwerke")
@@ -184,21 +185,23 @@ def main():
     pruefe(alles_da(server), f"Alle {len(list(ZIEL.rglob('*.eml')))} Mails bytegenau auf dem Laufwerk")
     pruefe("Ergebnis: vollständig" in (ZIEL / "Letzter-Lauf.txt").read_text("utf-8-sig"), "Bericht sagt vollständig")
     pruefe(aufgabe("Principal.RunLevel") == "Limited", "Aufgabe läuft ohne Administratorrechte")
-    pruefe(aufgabe("Triggers[0].StartBoundary").endswith("T12:00:00"), "Aufgabe startet täglich um 12:00 Ortszeit")
-    pruefe(ps(f"(Get-ScheduledTaskInfo -TaskName '{TITEL}').LastTaskResult") == "0", "Aufgabe meldet Erfolg")
+    pruefe(aufgabe("Triggers[0].StartBoundary").endswith("T12:00:00") and aufgabe("Triggers[0].DaysInterval") == "1",
+           "Aufgabe startet täglich um 12:00 Ortszeit")
+    pruefe(ps(f"(Get-ScheduledTaskInfo -TaskName '{g.AUFGABE}').LastTaskResult") == "0", "Aufgabe meldet Erfolg")
     pruefe(all(KENNWORT.encode() not in p.read_bytes() for p in PROGRAMM.glob("*")
                if p.is_file() and p.suffix != ".lock"), "Passwort steht nirgends im Klartext")
 
     # 3. Zweites Fenster holt nur das erste nach vorn, Schließen beendet es
+    user32.ShowWindow(fenster(), 6)                          # auf die Taskleiste
     subprocess.Popen([str(PYTHON), str(PROGRAMM / "gmx_fenster.py")]).wait(20)
-    pruefe(bool(fenster()), "Zweiter Start holt das offene Fenster nach vorn")
+    pruefe(user32.GetForegroundWindow() == fenster() and not user32.IsIconic(fenster()), "Zweiter Start holt das offene Fenster nach vorn")
     user32.PostMessageW(fenster(), 0x10, 0, 0)
     warte(lambda: not fenster(), "Fenster schließt")
 
     # 4. Täglicher Lauf im Stillen, dann mit Problem
     server.ordner["INBOX"]["mails"][9999] = mail("Neu seit gestern")
     vorher = zustand()["beginn"]
-    ps(f"Start-ScheduledTask -TaskName '{TITEL}'")
+    ps(f"Start-ScheduledTask -TaskName '{g.AUFGABE}'")
     warte(lambda: zustand().get("beginn", 0) > vorher, "Täglicher Lauf startet")
     ruhe()
     pruefe(alles_da(server) and zustand()["neu"] == 1 and not fenster(), "Täglicher Lauf holt still die eine neue Mail")
@@ -208,13 +211,13 @@ def main():
     ZIEL = Path("U:/GMX-Mails")
     server.ordner["INBOX"]["mails"][10000] = mail("Neu auf U:")
     vorher = zustand()["beginn"]
-    ps(f"Start-ScheduledTask -TaskName '{TITEL}'")
+    ps(f"Start-ScheduledTask -TaskName '{g.AUFGABE}'")
     warte(lambda: zustand().get("beginn", 0) > vorher, "Täglicher Lauf startet")
     ruhe()
     pruefe(alles_da(server) and zustand()["neu"] == 1, "Laufwerk wird auch unter einem anderen Buchstaben gefunden")
     server.kennwort = "geaendert"
     os.utime(PROGRAMM / "letzter_erfolg", (time.time() - 5 * 86400,) * 2)
-    ps(f"Start-ScheduledTask -TaskName '{TITEL}'")
+    ps(f"Start-ScheduledTask -TaskName '{g.AUFGABE}'")
     warte(fenster, "Nach mehreren Tagen ohne Erfolg öffnet sich das Fenster von selbst")
     ruhe()
     time.sleep(5)
@@ -226,7 +229,7 @@ def main():
     # 5. Deinstallieren wie über „Apps“
     los(PROGRAMM / "unins000.exe", "/VERYSILENT", "/SUPPRESSMSGBOXES")
     warte(lambda: not PROGRAMM.exists(), "Programmordner ist weg")
-    pruefe(ps(f"@(Get-ScheduledTask | Where-Object TaskName -eq '{TITEL}').Count") == "0", "Aufgabe ist weg")
+    pruefe(ps(f"@(Get-ScheduledTask | Where-Object TaskName -eq '{g.AUFGABE}').Count") == "0", "Aufgabe ist weg")
     pruefe(alles_da(server), "Die gesicherten Mails sind noch da")
 
 

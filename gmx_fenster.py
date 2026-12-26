@@ -7,7 +7,6 @@ Fenster startet sie nur und liest in zustand.json mit. Deshalb kann es jederzeit
 import contextlib
 import ctypes
 import datetime as dt
-import json
 import os
 import queue
 import sys
@@ -24,6 +23,8 @@ TITEL = "GMX-Sicherung"
 ORDNER = "GMX-Mails"
 BLAU, GRUEN, ROT, GRAU, WEISS = "#1c449b", "#1a7f37", "#b3261e", "#5f6368", "#ffffff"
 SCHRIFT = "Segoe UI" if g.WINDOWS else "Helvetica"
+TAKT = 500               # Millisekunden, nach denen das Fenster nachsieht, was es Neues gibt
+SUCHE = 3                # Sekunden zwischen zwei Suchen nach Laufwerken
 START_FRIST = 90         # Sekunden, bis die Windows-Aufgabe sich melden muss
 STILL_NACH = 30          # Sekunden ohne Lebenszeichen: Die Sicherung ist abgebrochen
 
@@ -39,19 +40,11 @@ def zeitpunkt(sekunden):
     return f"{tag} um {zeit:%H:%M} Uhr"
 
 
-def stand_lesen():
-    try:
-        stand = json.loads((g.PROGRAMM / "zustand.json").read_text("utf-8"))
-        return stand if isinstance(stand, dict) else {}
-    except (OSError, ValueError):
-        return None          # wird gerade geschrieben oder gibt es noch nicht
-
-
-def lage(stand, uhrzeit, erfolg=None):
+def lage(stand, einstellungen, erfolg=None):
     """Was das Fenster zeigt: (Farbe, Überschrift, Text, Anteil von 0 bis 1 oder None, läuft)."""
     jetzt = time.time()
     zuletzt = f"\n\nZuletzt vollständig gesichert: {zeitpunkt(erfolg)}." if erfolg else ""
-    if not stand:
+    if not stand or stand.get("kennung") != einstellungen["kennung"]:      # oder noch vom vorigen Laufwerk
         return GRAU, "Noch nichts gesichert", "Mit „Jetzt sichern“ geht es los.", None, False
     if stand.get("laeuft"):
         if jetzt - stand.get("zeit", 0) > STILL_NACH:
@@ -59,8 +52,8 @@ def lage(stand, uhrzeit, erfolg=None):
                     "War der PC aus? Mit „Jetzt sichern“ geht es dort weiter, wo sie aufgehört hat." + zuletzt, None, False)
         text, von = stand.get("schritt", ""), stand.get("von", 0)
         if von:
-            text += f"\n{zahl(stand['nr'])} von {zahl(von)} neuen Mails"
-        text += "\n\nBeim ersten Mal kann das Stunden dauern. Dieses Fenster kann zu, der PC muss an bleiben."
+            text += (f"\n{zahl(stand['nr'])} von {zahl(von)} neuen Mails\n\n"
+                     "Beim ersten Mal kann das Stunden dauern. Dieses Fenster kann zu, der PC muss an bleiben.")
         return BLAU, "Sicherung läuft", text, stand["nr"] / von if von else None, True
     wann = zeitpunkt(stand.get("zeit", 0))
     if stand.get("fehler"):
@@ -71,10 +64,15 @@ def lage(stand, uhrzeit, erfolg=None):
                 f"{mails}, aber {zahl(stand['probleme'])}-mal gab es ein Problem. Der nächste Lauf versucht es wieder. "
                 f"Einzelheiten stehen in Letzter-Lauf.txt.\n\nLetzter Versuch {wann}.{zuletzt}", None, False)
     text = f"{mails}, {zahl(stand.get('neu', 0))} davon neu.\nZuletzt geprüft {wann}."
+    if not stand.get("bericht", True):
+        text += "\nLetzter-Lauf.txt ist nicht auf dem neuesten Stand. Ist die Datei gerade offen?"
+    if jetzt - stand.get("zeit", 0) > g.WARNUNG_NACH_TAGEN * 86400:
+        return (ROT, "Schon länger nicht gesichert", f"{text}\n\nDie Sicherung läuft jeden Tag um "
+                f"{einstellungen['uhrzeit']} Uhr, wenn der PC an ist. Jetzt bitte einmal von Hand starten.", None, False)
     if stand.get("verloren"):
         return (ROT, "Dateien fehlen", f"{zahl(stand['verloren'])} früher gesicherte Mails sind auf dem Laufwerk nicht mehr "
                 f"da oder beschädigt, und bei GMX gibt es sie nicht mehr.\n\n{text}", None, False)
-    return GRUEN, "Alles gesichert", f"{text}\n\nDie nächste Sicherung läuft von selbst, jeden Tag um {uhrzeit} Uhr.", None, False
+    return GRUEN, "Alles gesichert", f"{text}\n\nDie nächste Sicherung läuft von selbst, jeden Tag um {einstellungen['uhrzeit']} Uhr.", None, False
 
 
 class Fenster(tk.Tk):
@@ -85,7 +83,9 @@ class Fenster(tk.Tk):
         self.resizable(False, False)
         with contextlib.suppress(tk.TclError):
             self.iconbitmap(Path(__file__).with_name("symbol.ico"))
-        self.em = self.winfo_fpixels("1p")              # damit es auf jedem Bildschirm gleich groß wirkt
+        # Pixel je Punkt. Auf kleinen Bildschirmen mit großer Schrift muss trotzdem alles hineinpassen.
+        self.em = min(self.winfo_fpixels("1p"), (self.winfo_screenheight() - 100) / 440)
+        self.tk.call("tk", "scaling", self.em)
         stil = ttk.Style(self)
         stil.configure("TCombobox", padding=self.p(3))
         stil.configure("TEntry", padding=self.p(3))
@@ -99,6 +99,7 @@ class Fenster(tk.Tk):
             self.einstellungen = None
         if self.einstellungen:
             self.uebersicht()
+            self.im_hintergrund(lambda: g.aufgabe_pflegen(self.einstellungen["uhrzeit"]), lambda *_: None)
         else:
             self.formular()
         self.after(100, self.nach_vorn)       # erst, wenn es zu sehen ist; vorher bekommt kein Feld den Cursor
@@ -148,14 +149,14 @@ class Fenster(tk.Tk):
         threading.Thread(target=faden, daemon=True).start()
 
     def takt(self):
+        self.after(TAKT, self.takt)            # zuerst, damit kein Fehler die Anzeige einfriert
         with contextlib.suppress(queue.Empty):
             while True:
                 self.post.get_nowait()()
         if self.seite_name == "formular":
-            self.laufwerke_beobachten()
+            self.laufwerke_suchen()
         else:
             self.stand_zeigen()
-        self.after(500, self.takt)
 
     # ------------------------------------------------------------ Einrichten
 
@@ -163,7 +164,7 @@ class Fenster(tk.Tk):
         self.neue_seite()
         self.seite_name = "formular"
         s, alt = self.seite, self.einstellungen or {}
-        self.buchstaben, self.auswahl, self.eigener = None, {}, alt.get("ziel")
+        self.auswahl, self.eigener, self.gesucht = {}, None, 0
 
         self.text(s, "GMX-Mails sichern", 18, fett=True).grid(columnspan=3, sticky="w")
         self.text(s, "Speichert alle Mails auf dem Laufwerk. Bei GMX wird nichts gelöscht.", farbe=GRAU).grid(
@@ -185,6 +186,7 @@ class Fenster(tk.Tk):
         self.feld("App-Passwort", kennwort := ttk.Entry(s, textvariable=self.kennwort, show="•", font=(SCHRIFT, 10)),
                   self.knopf(s, "Einfügen", self.einfuegen))
         self.laufwerk = ttk.Combobox(s, state="readonly", font=(SCHRIFT, 10), width=38)
+        self.laufwerk.set("Laufwerke werden gesucht …")
         self.laufwerk.bind("<<ComboboxSelected>>", lambda _: self.laufwerk.selection_clear())
         self.feld("Laufwerk", self.laufwerk, self.knopf(s, "Anderer Ordner …", self.ordner_waehlen))
         if alt:
@@ -198,8 +200,9 @@ class Fenster(tk.Tk):
         unten.grid(columnspan=3, sticky="ew")
         self.los = self.knopf(unten, "Einrichten und sichern", self.einrichten, gross=True)
         self.los.pack(side="left", fill="x", expand=True)
+        self.zurueck = self.knopf(unten, "Zurück", self.uebersicht)
         if alt:
-            self.knopf(unten, "Zurück", self.uebersicht).pack(side="right", padx=(self.p(10), 0))
+            self.zurueck.pack(side="right", padx=(self.p(10), 0))
         self.bind("<Return>", lambda _: self.los.invoke())
         self.zuerst = kennwort if alt else adresse
         self.zuerst.focus_set()
@@ -215,46 +218,60 @@ class Fenster(tk.Tk):
         with contextlib.suppress(tk.TclError):         # nichts oder ein Bild in der Zwischenablage
             self.kennwort.set(self.clipboard_get().strip())
 
-    def laufwerke_beobachten(self):
-        """Ein angestecktes Laufwerk erscheint von selbst in der Liste."""
-        jetzt = g.laufwerksbuchstaben()
-        if jetzt != self.buchstaben:
-            self.buchstaben = jetzt
-            self.im_hintergrund(lambda: [g.laufwerk_ansehen(w) for w in jetzt], lambda liste, _: self.laufwerke_zeigen(liste or []))
-
-    def laufwerke_zeigen(self, liste):
-        if self.seite_name != "formular":
+    def laufwerke_suchen(self):
+        """Alle paar Sekunden: Ein angestecktes Laufwerk erscheint von selbst in der Liste."""
+        if time.time() < self.gesucht:
             return
-        vorher = self.auswahl.get(self.laufwerk.get())
-        self.auswahl = {}
-        if self.eigener:
-            self.auswahl[self.eigener] = self.eigener
-        gut = [l for l in liste if l.geeignet and not l.system]
-        for l in gut + [l for l in liste if l.geeignet and l.system]:
-            hinweis = ", nur auf diesem PC" if l.system else ""
-            self.auswahl[f"{l.wurzel[:2]} {l.name} ({l.frei / 1e9:.0f} GB frei{hinweis})"] = str(Path(l.wurzel) / ORDNER)
+        self.gesucht = float("inf")           # die nächste Suche beginnt erst, wenn diese fertig ist
+
+        def suchen():
+            liste = [g.laufwerk_ansehen(w) for w in g.laufwerksbuchstaben()]
+            return liste, g.ziel_finden(self.einstellungen) if self.einstellungen else None
+
+        def danach(ergebnis, _):
+            self.gesucht = time.time() + SUCHE
+            if ergebnis and self.seite_name == "formular":
+                self.laufwerke_zeigen(*ergebnis)
+        self.im_hintergrund(suchen, danach)
+
+    def laufwerke_zeigen(self, liste, bisher):
+        gewaehlt = self.auswahl.get(self.laufwerk.get())
+        self.auswahl = {pfad: pfad for pfad in (bisher, self.eigener) if pfad}
+        for l in sorted((l for l in liste if l.frei is not None), key=lambda l: l.system):
+            ziel = str(Path(l.wurzel) / ORDNER)
+            hinweis = "geht nicht, ist mit FAT32 formatiert" if l.fat else f"{l.frei / 1e9:.0f} GB frei"
+            hinweis += ", Netzlaufwerk" if l.netz else ", nur auf diesem PC" if l.system else ""
+            if ziel not in self.auswahl:
+                self.auswahl[f"{l.wurzel[:2]} {l.name} ({hinweis})"] = ziel
         namen = list(self.auswahl)
-        self.laufwerk["values"] = namen
-        ziele = list(self.auswahl.values())
-        wahl = vorher or self.eigener or (str(Path(gut[0].wurzel) / ORDNER) if len(gut) == 1 else None)
-        self.laufwerk.set(namen[ziele.index(wahl)] if wahl in ziele else
-                          "Bitte auswählen" if gut else "Bitte das Laufwerk anstecken")
-        fat = [l.wurzel[:2] for l in liste if l.dateisystem.upper().startswith("FAT") and not l.system]
-        if fat and not gut:
-            self.melden(f"Laufwerk {fat[0]} ist mit FAT32 formatiert und geht deshalb nicht. Es braucht NTFS oder exFAT.")
+        if list(self.laufwerk["values"]) != namen:
+            self.laufwerk["values"] = namen
+        # Vorausgewählt wird nur, wo die Sicherung nachweislich schon liegt. Sonst landen die Mails auf einem fremden Stick.
+        ziele, wahl = list(self.auswahl.values()), gewaehlt or self.eigener or bisher
+        self.laufwerk.set(namen[ziele.index(wahl)] if wahl in ziele else "Bitte auswählen")
+        fehlt = f"Das Laufwerk mit {self.einstellungen['ziel']} ist nicht angeschlossen." if self.einstellungen else ""
+        if self.meldung["text"] in ("", fehlt):
+            self.melden("" if bisher else fehlt, GRAU)
 
     def ordner_waehlen(self):
         gewaehlt = filedialog.askdirectory(parent=self, title="Wohin sollen die Mails?", mustexist=True)
         if not gewaehlt:
             return
-        ziel = Path(gewaehlt)
-        with contextlib.suppress(OSError):
-            if any(ziel.iterdir()) and not g.Ablage(ziel, "").marke.exists():
-                ziel /= ORDNER
-        self.eigener = str(ziel)
-        self.auswahl[self.eigener] = self.eigener
-        self.laufwerk["values"] = list(self.auswahl)
-        self.laufwerk.set(self.eigener)
+
+        def pruefen():
+            ziel = Path(gewaehlt)
+            with contextlib.suppress(OSError):
+                if any(ziel.iterdir()) and not g.Ablage(ziel, "").marke.exists():
+                    ziel /= ORDNER
+            return str(ziel)
+
+        def danach(ziel, _):
+            if self.seite_name == "formular" and ziel:
+                self.eigener = ziel
+                self.auswahl[ziel] = ziel
+                self.laufwerk["values"] = list(self.auswahl)
+                self.laufwerk.set(ziel)
+        self.im_hintergrund(pruefen, danach)
 
     def melden(self, text, farbe=ROT):
         self.meldung.configure(text=text, fg=farbe)
@@ -268,7 +285,8 @@ class Fenster(tk.Tk):
             return self.melden("Bitte das App-Passwort von GMX eintragen.")
         if not ziel:
             return self.melden("Bitte ein Laufwerk auswählen.")
-        self.los.configure(state="disabled")
+        for knopf in (self.los, self.zurueck):
+            knopf.configure(state="disabled")
         self.melden("Einen Moment …", GRAU)
         angaben = self.adresse.get(), ziel, kennwort, self.uhrzeit.get()
 
@@ -278,7 +296,8 @@ class Fenster(tk.Tk):
 
         def danach(einstellungen, fehler):
             if fehler:
-                self.los.configure(state="normal")
+                for knopf in (self.los, self.zurueck):
+                    knopf.configure(state="normal")
                 return self.melden(fehler)
             with contextlib.suppress(tk.TclError):       # das App-Passwort nicht in der Zwischenablage lassen
                 if kennwort.strip() and self.clipboard_get().strip() == kennwort.strip():
@@ -305,13 +324,13 @@ class Fenster(tk.Tk):
         unten.grid(columnspan=3, sticky="ew")
         self.los = self.knopf(unten, "Jetzt sichern", self.sichern, gross=True)
         self.aendern = self.knopf(unten, "Einstellungen", self.formular)
-        self.ansehen = self.knopf(unten, "Mails ansehen", self.mails_oeffnen)
+        self.ansehen = self.knopf(unten, "Ordner öffnen", self.ordner_oeffnen)
         self.ansehen.pack(side="right")
         self.gezeigt = None
         self.stand_zeigen()
 
     def stand_zeigen(self):
-        stand = stand_lesen()
+        stand = g.zustand_lesen()
         if stand is not None:
             self.stand = stand
         if self.gestartet:
@@ -325,7 +344,7 @@ class Fenster(tk.Tk):
         if self.gestartet:
             bild = BLAU, "Sicherung startet", "Einen Moment …", None, True
         else:
-            bild = lage(self.stand, self.einstellungen["uhrzeit"], g.letzter_erfolg())
+            bild = lage(self.stand, self.einstellungen, g.letzter_erfolg(self.einstellungen["kennung"]))
         if bild == self.gezeigt:
             return
         vorher, self.gezeigt = self.gezeigt, bild
@@ -352,21 +371,33 @@ class Fenster(tk.Tk):
 
     def startfehler(self, text):
         self.gestartet = 0
-        self.stand = {"fehler": text, "zeit": time.time()}
+        self.stand = {"kennung": self.einstellungen["kennung"], "fehler": text, "zeit": time.time()}
         with contextlib.suppress(OSError):
             (g.PROGRAMM / "zustand.json").unlink()        # sonst stünde gleich wieder der alte Stand da
 
     def sichern(self):
         self.gestartet = time.time()
         self.stand_zeigen()
-        self.im_hintergrund(g.aufgabe_starten, lambda _, fehler: self.startfehler(fehler) if fehler else None)
 
-    def mails_oeffnen(self):
-        ordner = Path(g.ziel_finden(self.einstellungen))
-        try:
-            os.startfile(ordner / "Mails" if (ordner / "Mails").exists() else ordner)
-        except (AttributeError, OSError):
-            self.einzelheiten.configure(text=f"{ordner} ist nicht da. Ist das Laufwerk angeschlossen?")
+        def starten():
+            g.aufgabe_pflegen(self.einstellungen["uhrzeit"])
+            g.aufgabe_starten()
+        self.im_hintergrund(starten, lambda _, fehler: self.startfehler(fehler) if fehler else None)
+
+    def ordner_oeffnen(self):
+        def oeffnen():
+            ziel = g.ziel_finden(self.einstellungen)
+            if not ziel:
+                raise g.ZielFehler(f"{self.einstellungen['ziel']} ist nicht da. Ist das Laufwerk angeschlossen?")
+            os.startfile(ziel)
+
+        def danach(_, fehler):
+            if self.seite_name == "uebersicht":
+                self.gezeigt = None                # den Text von vorher wieder zeigen
+                self.stand_zeigen()
+                if fehler:
+                    self.einzelheiten.configure(text=fehler)
+        self.im_hintergrund(oeffnen, danach)
 
 
 def main():

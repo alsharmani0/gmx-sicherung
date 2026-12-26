@@ -591,13 +591,14 @@ class Sicherung(unittest.TestCase):
 
     def test_bericht_oder_uebersicht_gesperrt(self):
         echt = g.os.replace
-        for gesperrt, erwartet in (("Uebersicht.csv", True), ("Letzter-Lauf.txt", False)):
+        for gesperrt in ("Uebersicht.csv", "Letzter-Lauf.txt"):
             def ersetzen(von, nach):
                 if Path(nach).name == gesperrt:
                     raise PermissionError(13, "belegt")
                 echt(von, nach)
             with self.subTest(gesperrt), mock.patch.object(g.os, "replace", ersetzen):
-                self.assertEqual(self.lauf(), erwartet)
+                self.assertTrue(self.lauf())
+            self.assertEqual(g.zustand["bericht"], gesperrt != "Letzter-Lauf.txt")
         self.assertIn("Uebersicht.csv ist nicht auf dem neuesten Stand", self.bericht())
 
     def test_gesperrter_ordner_haelt_den_rest_nicht_auf(self):
@@ -634,7 +635,9 @@ class Sicherung(unittest.TestCase):
             self.einrichten(ADRESSE, neu, "")                    # leeres Kennwort: das gespeicherte bleibt
         self.assertEqual(len(list(neu.rglob("*.eml"))), 5)
         self.assertEqual(g.einstellungen_laden()["uhrzeit"], "12:00")
-        self.assertTrue(g.letzter_erfolg())
+        kennung = g.einstellungen_laden()["kennung"]
+        self.assertTrue(g.letzter_erfolg(kennung))
+        self.assertIsNone(g.letzter_erfolg("anderes Laufwerk"))
         for datei in (*self.programm.iterdir(), *neu.rglob("*")):
             if datei.is_file():
                 self.assertNotIn(KENNWORT.encode(), datei.read_bytes(), datei)
@@ -653,7 +656,58 @@ class Sicherung(unittest.TestCase):
         (fremd / "_verwaltung" / "sicherung.json").write_text('{"kennung": "fremd"}', "utf-8")
         with mock.patch.object(g, "laufwerksbuchstaben", lambda: [str(f), str(e)]):
             self.assertEqual(g.ziel_finden(self.einstellungen), str(neu))
-        self.assertEqual(g.ziel_finden(self.einstellungen), str(self.ziel))
+        self.assertIsNone(g.ziel_finden(self.einstellungen))
+
+    def test_verlust_meldet_sich_einmal(self):
+        self.einrichten(ADRESSE, self.ziel)
+        with mock.patch.object(g, "fenster_zeigen") as fenster, mock.patch.object(g, "kennwort_laden", lambda: KENNWORT):
+            g.befehl_sichern(True)
+            fenster.assert_not_called()
+            next(self.ziel.rglob("*Dritte*.eml")).unlink()
+            del self.server.ordner["INBOX"]["mails"][5]
+            self.assertEqual(g.befehl_sichern(True), 0)
+            fenster.assert_called_once()
+            g.befehl_sichern(True)
+            fenster.assert_called_once()
+            self.assertEqual(self.zustand()["verloren"], 1)
+
+    def test_einrichten_scheitert_ohne_spuren(self):
+        self.einrichten(ADRESSE, self.ziel)
+        vorher = (self.programm / "einstellungen.json").read_bytes()
+        neu = self.ziel.with_name("Neu")
+        with mock.patch.object(g, "aufgabe_anlegen", side_effect=g.Abbruch("abgelehnt")), self.assertRaises(g.Abbruch):
+            g.einrichten(ADRESSE, neu, KENNWORT)
+        with g.sperre("laeuft.lock", ""), self.assertRaises(g.LaeuftSchon):
+            self.einrichten(ADRESSE, neu)
+        self.assertEqual((self.programm / "einstellungen.json").read_bytes(), vorher)
+
+    def test_nachsehen(self):
+        with mock.patch.object(g, "fenster_zeigen") as fenster, mock.patch.object(g.time, "sleep"), \
+                mock.patch.object(g, "aufgabe_pflegen") as pflegen, mock.patch.object(g, "kennwort_laden", lambda: KENNWORT):
+            self.assertEqual(g.main(["nachsehen"]), 0)              # noch nicht eingerichtet
+            self.einrichten(ADRESSE, self.ziel)
+            g.befehl_sichern(True)
+            g.main(["nachsehen"])
+            fenster.assert_not_called()
+            os.utime(self.programm / "letzter_erfolg", (0, 0))
+            g.main(["nachsehen"])
+            fenster.assert_called_once()
+            self.assertEqual(pflegen.call_count, 2)
+
+    def test_protokoll_gesperrt_sichert_trotzdem(self):
+        self.einrichten(ADRESSE, self.ziel)
+        (self.programm / "protokoll.log").mkdir()
+        with mock.patch.object(g, "kennwort_laden", lambda: KENNWORT), redirect_stdout(io.StringIO()), \
+                mock.patch.object(g.logging, "raiseExceptions", False):
+            self.assertEqual(g.main(["sichern"]), 0)
+        self.assertEqual(len(self.mails()), 5)
+
+    @unittest.skipUnless(g.WINDOWS, "nur unter Windows")
+    def test_haengende_powershell(self):
+        echt = subprocess.run
+        with mock.patch.object(g.subprocess, "run", lambda *a, **k: echt(*a, **{**k, "timeout": 2})), \
+                self.assertRaisesRegex(g.Abbruch, "antwortet nicht"):
+            g.powershell("Start-Sleep 60")
 
     def test_fat32_wird_abgelehnt(self):
         with mock.patch.object(g, "laufwerk_ansehen", lambda w: g._Laufwerk(w, "Stick", "FAT32", 10**10)), \
@@ -690,7 +744,7 @@ class Sicherung(unittest.TestCase):
         self.server.kennwort = "anders"
         erfolg = self.programm / "letzter_erfolg"
         with mock.patch.object(g, "fenster_zeigen") as fenster, mock.patch.object(g, "kennwort_laden", lambda: KENNWORT):
-            erfolg.touch()
+            erfolg.write_text(g.einstellungen_laden()["kennung"], "ascii")
             with self.assertRaises(g.AnmeldeFehler):
                 g.befehl_sichern(True)
             fenster.assert_not_called()
