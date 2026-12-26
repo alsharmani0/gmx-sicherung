@@ -44,6 +44,7 @@ class Bedienung(Grundlage):
         super().setUp()
         self.ziel.joinpath("_verwaltung", "sicherung.json").unlink()      # hier richtet das Fenster ein
         self.platten = {"E:\\": g._Laufwerk(str(self.ziel.parent), "Elements", "NTFS", 900 * GB)}
+        self.platten["E:\\"].system = False
         for name, wert in {"laufwerksbuchstaben": lambda: list(self.platten), "laufwerk_ansehen": lambda w: self.platten.get(w)
                            or g._Laufwerk(w, "", "NTFS", GB), "aufgabe_anlegen": lambda uhrzeit: None,
                            "aufgabe_starten": lambda: g.befehl_sichern(True), "kennwort_laden": lambda: KENNWORT}.items():
@@ -77,7 +78,7 @@ class Bedienung(Grundlage):
 
     def test_einrichten_und_sichern(self):
         w = self.oeffnen()
-        self.warten(w, lambda: w.laufwerk.get().startswith("E:") or "Elements" in w.laufwerk.get())
+        self.warten(w, lambda: "Elements" in w.laufwerk.get())
         w.los.invoke()
         self.assertIn("GMX-Adresse", w.meldung["text"])
         w.adresse.set(ADRESSE)
@@ -97,6 +98,9 @@ class Bedienung(Grundlage):
         self.assertIn("5 Mails liegen auf dem Laufwerk, 5 davon neu", w.einzelheiten["text"])
         self.assertEqual(len(self.mails()), 5)
         self.assertIsNone(self.ablage)
+
+        for datei in self.programm.iterdir():        # auch nicht im Protokoll des Fensters
+            self.assertNotIn(KENNWORT.encode(), datei.read_bytes(), datei)
 
         w.aendern.invoke()                    # Einstellungen öffnen, nichts ändern, Passwort leer
         self.warten(w, lambda: self.ziel.name in w.laufwerk.get())

@@ -139,7 +139,7 @@ class Sicherung(unittest.TestCase):
     def setUpClass(cls):
         cls.zert = Path(tempfile.mkdtemp())
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost",
-                        "-addext", "subjectAltName=DNS:localhost", "-addext", "keyUsage=critical,digitalSignature,keyCertSign",
+                        "-addext", "subjectAltName=IP:127.0.0.1", "-addext", "keyUsage=critical,digitalSignature,keyCertSign",
                         "-keyout", cls.zert / "k.pem", "-out", cls.zert / "z.pem"], check=True, capture_output=True)
         cls.addClassCleanup(shutil.rmtree, cls.zert)
 
@@ -159,15 +159,22 @@ class Sicherung(unittest.TestCase):
             "Leer": {"gueltig": 9, "mails": {}},
             "Kunden/M&APw-ller &- Co": {"gueltig": 10, "mails": {3: mail("Angebot")}},
         }
-        for name, wert in {"SERVER": "localhost", "PORT": self.server.server_address[1], "PROGRAMM": self.programm,
+        for name, wert in {"SERVER": "127.0.0.1", "PORT": self.server.server_address[1], "PROGRAMM": self.programm,
                            "WARTEZEITEN": (0, 0), "RESERVE": 0,
                            "tls_kontext": lambda: ssl.create_default_context(cafile=self.zert / "z.pem")}.items():
             p = mock.patch.object(g, name, wert)
             p.start()
             self.addCleanup(p.stop)
-        g.log.handlers.clear()
+        self.addCleanup(self.protokoll_schliessen)
+        self.protokoll_schliessen()
         g.log.propagate = False
         self.einstellungen = {"adresse": ADRESSE, "ziel": str(self.ziel), "kennung": g.ziel_anlegen(self.ziel, ADRESSE)}
+
+    @staticmethod
+    def protokoll_schliessen():
+        while g.log.handlers:                # offene Dateien lassen sich unter Windows nicht löschen
+            g.log.handlers[0].close()
+            g.log.removeHandler(g.log.handlers[0])
 
     def tearDown(self):
         for befehl in self.server.befehle:
@@ -286,12 +293,12 @@ class Sicherung(unittest.TestCase):
         self.assertEqual(self.server.befehle, [])
 
     def test_laufwerk_verschwindet_waehrend_des_laufs(self):
-        echt = os.fsync
+        echt = os.replace
 
-        def weg(nr):
-            echt(nr)
+        def weg(von, nach):
             self.ziel.rename(self.ziel.with_name("weg"))
-        with mock.patch.object(os, "fsync", weg), self.assertRaises(g.ZielFehler):
+            echt(von, nach)
+        with mock.patch.object(os, "replace", weg), self.assertRaises(g.ZielFehler):
             self.lauf()
         self.assertFalse(self.ziel.exists())
 
@@ -360,8 +367,12 @@ class Sicherung(unittest.TestCase):
 
     def test_schreibschutz_laedt_nichts_herunter(self):
         verwaltung = self.ziel / "_verwaltung"
-        verwaltung.chmod(0o555)
-        self.addCleanup(verwaltung.chmod, 0o755)
+        if g.WINDOWS:
+            subprocess.run(["icacls", verwaltung, "/deny", "*S-1-1-0:(W)"], check=True, capture_output=True)
+            self.addCleanup(subprocess.run, ["icacls", verwaltung, "/remove:d", "*S-1-1-0"], capture_output=True)
+        else:
+            verwaltung.chmod(0o555)
+            self.addCleanup(verwaltung.chmod, 0o755)
         with self.assertRaisesRegex(g.ZielFehler, "nicht geschrieben"):
             self.lauf()
         self.assertEqual(self.server.befehle, [])

@@ -7,21 +7,35 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: pwsh
+
 jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        teil: [test_gmx_sicherung, test_gmx_fenster]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: tzutil /s "W. Europe Standard Time"
+      - run: python -X utf8 -W ignore -m unittest ${{ matrix.teil }}
+
   bauen:
     runs-on: windows-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: pwsh
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         id: python
         with:
           python-version: "3.14"
-      - name: Tests
-        run: python -W ignore -m unittest
       - name: Paket füllen
         run: |
           $quelle = Split-Path "${{ steps.python.outputs.python-path }}"
@@ -37,22 +51,43 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           Compress-Archive paket\* ausgabe\GMX-Sicherung.zip
           Get-ChildItem ausgabe | Format-Table Name, Length
-      - name: Probe mit Maus und Tastatur
-        run: |
-          python -m pip install --quiet pyautogui pillow
-          python -W ignore windows\probe.py
-      - name: Probe ohne Administratorrechte
-        if: ${{ !cancelled() && hashFiles('ausgabe/GMX-Sicherung-Setup.exe') != '' }}
-        run: .\windows\probe_benutzer.ps1
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
         with:
           name: ausgabe
           path: ausgabe/
 
+  probe:
+    needs: bauen
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: bedienung
+            befehl: python -m pip install --quiet pyautogui pillow; python -X utf8 -W ignore windows\probe.py
+          - name: ohne-administratorrechte
+            befehl: .\windows\probe_benutzer.ps1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: actions/download-artifact@v8
+        with:
+          name: ausgabe
+          path: ausgabe
+      - run: ${{ matrix.befehl }}
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: bilder-${{ matrix.name }}
+          path: ausgabe/bilder
+          if-no-files-found: ignore
+
   veroeffentlichen:
     if: github.ref_type == 'tag'
-    needs: bauen
+    needs: [tests, bauen, probe]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -61,7 +96,8 @@ jobs:
         with:
           name: ausgabe
           path: ausgabe
-      - run: gh release create "$GITHUB_REF_NAME" ausgabe/GMX-Sicherung-Setup.exe ausgabe/GMX-Sicherung.zip --title "GMX-Sicherung ${GITHUB_REF_NAME#v}" --notes "Setup-Datei laden und doppelklicken. Die ZIP ist nur der Ersatzweg."
+      - shell: bash
+        run: gh release create "$GITHUB_REF_NAME" ausgabe/GMX-Sicherung-Setup.exe ausgabe/GMX-Sicherung.zip --title "GMX-Sicherung ${GITHUB_REF_NAME#v}" --notes "Setup-Datei laden und doppelklicken. Die ZIP ist nur der Ersatzweg."
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
