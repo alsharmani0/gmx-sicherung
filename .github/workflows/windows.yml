@@ -1,0 +1,67 @@
+name: Windows
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bauen:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version: "3.14"
+      - name: Tests
+        run: python -W ignore -m unittest
+      - name: Paket füllen
+        run: |
+          $quelle = Split-Path "${{ steps.python.outputs.python-path }}"
+          robocopy $quelle paket\python /E /NFL /NDL /NJH /NP /XD test idlelib include libs Doc Tools Scripts site-packages ensurepip turtledemo __pycache__ /XF *.pdb NEWS.txt
+          if ($LASTEXITCODE -ge 8) { exit 1 }
+          Copy-Item gmx_sicherung.py, gmx_fenster.py, symbol.ico, windows\Starten.cmd paket
+          foreach ($datei in 'python314.dll', 'vcruntime140.dll', 'LICENSE.txt') { if (-not (Test-Path "paket\python\$datei")) { throw "$datei fehlt" } }
+          exit 0
+      - name: Setup-Datei bauen
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { "0.0.$env:GITHUB_RUN_NUMBER" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" windows\setup.iss
+          if ($LASTEXITCODE) { exit 1 }
+          Compress-Archive paket\* ausgabe\GMX-Sicherung.zip
+          Get-ChildItem ausgabe | Format-Table Name, Length
+      - name: Probe mit Maus und Tastatur
+        run: |
+          python -m pip install --quiet pyautogui pillow
+          python -W ignore windows\probe.py
+      - name: Probe ohne Administratorrechte
+        if: ${{ !cancelled() && hashFiles('ausgabe/GMX-Sicherung-Setup.exe') != '' }}
+        run: .\windows\probe_benutzer.ps1
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: ausgabe
+          path: ausgabe/
+
+  veroeffentlichen:
+    if: github.ref_type == 'tag'
+    needs: bauen
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ausgabe
+          path: ausgabe
+      - run: gh release create "$GITHUB_REF_NAME" ausgabe/GMX-Sicherung-Setup.exe ausgabe/GMX-Sicherung.zip --title "GMX-Sicherung ${GITHUB_REF_NAME#v}" --notes "Setup-Datei laden und doppelklicken. Die ZIP ist nur der Ersatzweg."
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

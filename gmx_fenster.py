@@ -1,0 +1,377 @@
+"""Fenster zur GMX-Sicherung: einmal einrichten, danach zeigt es den Stand.
+
+Gesichert wird nie hier, sondern immer in der Windows-Aufgabe „GMX-Sicherung“. Das
+Fenster startet sie nur und liest in zustand.json mit. Deshalb kann es jederzeit zu.
+"""
+
+import contextlib
+import ctypes
+import datetime as dt
+import json
+import os
+import queue
+import sys
+import threading
+import time
+import tkinter as tk
+import webbrowser
+from pathlib import Path
+from tkinter import filedialog, ttk
+
+import gmx_sicherung as g
+
+TITEL = "GMX-Sicherung"
+ORDNER = "GMX-Mails"
+BLAU, GRUEN, ROT, GRAU, WEISS = "#1c449b", "#1a7f37", "#b3261e", "#5f6368", "#ffffff"
+SCHRIFT = "Segoe UI" if g.WINDOWS else "Helvetica"
+START_FRIST = 90         # Sekunden, bis die Windows-Aufgabe sich melden muss
+STILL_NACH = 30          # Sekunden ohne Lebenszeichen: Die Sicherung ist abgebrochen
+
+
+def zahl(wert):
+    return f"{wert:,}".replace(",", ".")
+
+
+def zeitpunkt(sekunden):
+    zeit = dt.datetime.fromtimestamp(sekunden)
+    tage = (dt.date.today() - zeit.date()).days
+    tag = {0: "heute", 1: "gestern"}.get(tage, f"am {zeit:%d.%m.%Y}")
+    return f"{tag} um {zeit:%H:%M} Uhr"
+
+
+def stand_lesen():
+    try:
+        stand = json.loads((g.PROGRAMM / "zustand.json").read_text("utf-8"))
+        return stand if isinstance(stand, dict) else {}
+    except (OSError, ValueError):
+        return None          # wird gerade geschrieben oder gibt es noch nicht
+
+
+def lage(stand, uhrzeit, erfolg=None):
+    """Was das Fenster zeigt: (Farbe, Überschrift, Text, Anteil von 0 bis 1 oder None, läuft)."""
+    jetzt = time.time()
+    zuletzt = f"\n\nZuletzt vollständig gesichert: {zeitpunkt(erfolg)}." if erfolg else ""
+    if not stand:
+        return GRAU, "Noch nichts gesichert", "Mit „Jetzt sichern“ geht es los.", None, False
+    if stand.get("laeuft"):
+        if jetzt - stand.get("zeit", 0) > STILL_NACH:
+            return (ROT, "Sicherung unterbrochen",
+                    "War der PC aus? Mit „Jetzt sichern“ geht es dort weiter, wo sie aufgehört hat." + zuletzt, None, False)
+        text, von = stand.get("schritt", ""), stand.get("von", 0)
+        if von:
+            text += f"\n{zahl(stand['nr'])} von {zahl(von)} neuen Mails"
+        text += "\n\nBeim ersten Mal kann das Stunden dauern. Dieses Fenster kann zu, der PC muss an bleiben."
+        return BLAU, "Sicherung läuft", text, stand["nr"] / von if von else None, True
+    wann = zeitpunkt(stand.get("zeit", 0))
+    if stand.get("fehler"):
+        return ROT, "Sicherung hat nicht geklappt", f"{stand['fehler']}\n\nLetzter Versuch {wann}.{zuletzt}", None, False
+    mails = f"{zahl(stand.get('gesamt', 0))} Mails liegen auf dem Laufwerk"
+    if stand.get("probleme"):
+        return (ROT, "Nicht alles gesichert",
+                f"{mails}, aber {zahl(stand['probleme'])}-mal gab es ein Problem. Der nächste Lauf versucht es wieder. "
+                f"Einzelheiten stehen in Letzter-Lauf.txt.\n\nLetzter Versuch {wann}.{zuletzt}", None, False)
+    text = f"{mails}, {zahl(stand.get('neu', 0))} davon neu.\nZuletzt geprüft {wann}."
+    if stand.get("verloren"):
+        return (ROT, "Dateien fehlen", f"{zahl(stand['verloren'])} früher gesicherte Mails sind auf dem Laufwerk nicht mehr "
+                f"da oder beschädigt, und bei GMX gibt es sie nicht mehr.\n\n{text}", None, False)
+    return GRUEN, "Alles gesichert", f"{text}\n\nDie nächste Sicherung läuft von selbst, jeden Tag um {uhrzeit} Uhr.", None, False
+
+
+class Fenster(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(TITEL)
+        self.configure(bg=WEISS)
+        self.resizable(False, False)
+        with contextlib.suppress(tk.TclError):
+            self.iconbitmap(Path(__file__).with_name("symbol.ico"))
+        self.em = self.winfo_fpixels("1p")              # damit es auf jedem Bildschirm gleich groß wirkt
+        stil = ttk.Style(self)
+        stil.configure("TCombobox", padding=self.p(3))
+        stil.configure("TEntry", padding=self.p(3))
+        self.option_add("*TCombobox*Listbox.font", (SCHRIFT, 10))
+        self.post = queue.Queue()       # Aufträge aus anderen Fäden an das Fenster
+        self.seite = None
+        self.stand, self.gestartet = None, 0
+        try:
+            self.einstellungen = g.einstellungen_laden()
+        except g.Abbruch:
+            self.einstellungen = None
+        if self.einstellungen:
+            self.uebersicht()
+        else:
+            self.formular()
+        self.after(100, self.takt)
+
+    # ------------------------------------------------------------ Bausteine
+
+    def p(self, punkte):
+        return round(punkte * self.em)
+
+    def neue_seite(self):
+        if self.seite:
+            self.seite.destroy()
+        self.seite = tk.Frame(self, bg=WEISS, padx=self.p(24), pady=self.p(18))
+        self.seite.pack(fill="both", expand=True)
+        self.seite.columnconfigure(1, weight=1)
+
+    def text(self, eltern, inhalt, groesse=10, farbe="#202124", fett=False, breite=390):
+        return tk.Label(eltern, text=inhalt, bg=WEISS, fg=farbe, justify="left", anchor="w", wraplength=self.p(breite),
+                        font=(SCHRIFT, groesse, "bold" if fett else "normal"))
+
+    def knopf(self, eltern, inhalt, befehl, gross=False):
+        if not gross:
+            return ttk.Button(eltern, text=inhalt, command=befehl)
+        return tk.Button(eltern, text=inhalt, command=befehl, bg=BLAU, fg=WEISS, activebackground="#16377d",
+                         activeforeground=WEISS, disabledforeground="#c9d3ea", relief="flat", bd=0, cursor="hand2",
+                         font=(SCHRIFT, 12, "bold"), padx=self.p(16), pady=self.p(7))
+
+    def im_hintergrund(self, arbeit, danach):
+        """Führt `arbeit` neben dem Fenster aus. `danach` bekommt (Ergebnis, Fehler)."""
+        def faden():
+            try:
+                ergebnis, fehler = arbeit(), None
+            except g.Abbruch as f:
+                ergebnis, fehler = None, str(f)
+            except Exception as f:
+                g.log.exception("Unerwarteter Fehler im Fenster")
+                ergebnis, fehler = None, f"Unerwarteter Fehler: {f}"
+            self.post.put(lambda: danach(ergebnis, fehler))
+        threading.Thread(target=faden, daemon=True).start()
+
+    def takt(self):
+        with contextlib.suppress(queue.Empty):
+            while True:
+                self.post.get_nowait()()
+        if self.seite_name == "formular":
+            self.laufwerke_beobachten()
+        else:
+            self.stand_zeigen()
+        self.after(500, self.takt)
+
+    # ------------------------------------------------------------ Einrichten
+
+    def formular(self):
+        self.neue_seite()
+        self.seite_name = "formular"
+        s, alt = self.seite, self.einstellungen or {}
+        self.buchstaben, self.auswahl, self.eigener = None, {}, alt.get("ziel")
+
+        self.text(s, "GMX-Mails sichern", 18, fett=True).grid(columnspan=3, sticky="w")
+        self.text(s, "Speichert alle Mails auf dem Laufwerk. Bei GMX wird nichts gelöscht.", farbe=GRAU).grid(
+            columnspan=3, sticky="w", pady=(0, self.p(14)))
+
+        zeile = tk.Frame(s, bg=WEISS)
+        zeile.grid(columnspan=3, sticky="ew")
+        self.text(zeile, "1  Bei GMX anmelden", 11, BLAU, True).pack(side="left")
+        self.knopf(zeile, "GMX öffnen", lambda: webbrowser.open("https://www.gmx.net/")).pack(side="right")
+        self.text(s, "Oben auf die Initialen klicken, dann:\n"
+                     "•  E-Mail-Einstellungen > POP3/IMAP > einschalten\n"
+                     "•  Account verwalten > Login & Sicherheit > App-Passwörter > neues anlegen und kopieren").grid(
+            columnspan=3, sticky="w", pady=(self.p(4), self.p(14)))
+
+        self.text(s, "2  Hier eintragen", 11, BLAU, True).grid(columnspan=3, sticky="w", pady=(0, self.p(4)))
+        self.adresse, self.kennwort = tk.StringVar(value=alt.get("adresse", "")), tk.StringVar()
+        self.uhrzeit = tk.StringVar(value=alt.get("uhrzeit", "12:00"))
+        self.feld("GMX-Adresse", adresse := ttk.Entry(s, textvariable=self.adresse, font=(SCHRIFT, 10)))
+        self.feld("App-Passwort", kennwort := ttk.Entry(s, textvariable=self.kennwort, show="•", font=(SCHRIFT, 10)),
+                  self.knopf(s, "Einfügen", self.einfuegen))
+        self.laufwerk = ttk.Combobox(s, state="readonly", font=(SCHRIFT, 10), width=38)
+        self.laufwerk.bind("<<ComboboxSelected>>", lambda _: self.laufwerk.selection_clear())
+        self.feld("Laufwerk", self.laufwerk, self.knopf(s, "Anderer Ordner …", self.ordner_waehlen))
+        self.feld("Täglich um", ttk.Combobox(s, textvariable=self.uhrzeit, state="readonly", font=(SCHRIFT, 10),
+                                             values=sorted({f"{h:02d}:00" for h in range(24)} | {self.uhrzeit.get()})))
+        if alt:
+            self.text(s, "App-Passwort leer lassen, wenn es gleich bleibt.", 9, GRAU).grid(column=1, columnspan=2, sticky="w")
+
+        self.meldung = self.text(s, "", farbe=ROT)
+        self.meldung.grid(columnspan=3, sticky="w", pady=(self.p(8), self.p(4)))
+        unten = tk.Frame(s, bg=WEISS)
+        unten.grid(columnspan=3, sticky="ew")
+        self.los = self.knopf(unten, "Einrichten und sichern", self.einrichten, gross=True)
+        self.los.pack(side="left", fill="x", expand=True)
+        if alt:
+            self.knopf(unten, "Zurück", self.uebersicht).pack(side="right", padx=(self.p(10), 0))
+        self.bind("<Return>", lambda _: self.los.invoke())
+        (kennwort if alt else adresse).focus_set()
+
+    def feld(self, name, eingabe, knopf=None):
+        zeile = self.seite.grid_size()[1]
+        self.text(self.seite, name).grid(row=zeile, column=0, sticky="w", padx=(0, self.p(10)), pady=self.p(3))
+        eingabe.grid(row=zeile, column=1, sticky="ew", columnspan=1 if knopf else 2, pady=self.p(3))
+        if knopf:
+            knopf.grid(row=zeile, column=2, sticky="ew", padx=(self.p(6), 0))
+
+    def einfuegen(self):
+        with contextlib.suppress(tk.TclError):         # nichts oder ein Bild in der Zwischenablage
+            self.kennwort.set(self.clipboard_get().strip())
+
+    def laufwerke_beobachten(self):
+        """Ein angestecktes Laufwerk erscheint von selbst in der Liste."""
+        jetzt = g.laufwerksbuchstaben()
+        if jetzt != self.buchstaben:
+            self.buchstaben = jetzt
+            self.im_hintergrund(lambda: [g.laufwerk_ansehen(w) for w in jetzt], lambda liste, _: self.laufwerke_zeigen(liste or []))
+
+    def laufwerke_zeigen(self, liste):
+        if self.seite_name != "formular":
+            return
+        vorher = self.auswahl.get(self.laufwerk.get())
+        self.auswahl = {}
+        if self.eigener:
+            self.auswahl[self.eigener] = self.eigener
+        gut = [l for l in liste if l.geeignet and not l.system]
+        for l in gut + [l for l in liste if l.geeignet and l.system]:
+            hinweis = ", nur auf diesem PC" if l.system else ""
+            self.auswahl[f"{l.wurzel[:2]} {l.name} ({l.frei / 1e9:.0f} GB frei{hinweis})"] = str(Path(l.wurzel) / ORDNER)
+        namen = list(self.auswahl)
+        self.laufwerk["values"] = namen
+        ziele = list(self.auswahl.values())
+        wahl = vorher or self.eigener or (str(Path(gut[0].wurzel) / ORDNER) if len(gut) == 1 else None)
+        self.laufwerk.set(namen[ziele.index(wahl)] if wahl in ziele else
+                          "Bitte auswählen" if gut else "Bitte das Laufwerk anstecken")
+        fat = [l.wurzel[:2] for l in liste if l.dateisystem.upper().startswith("FAT") and not l.system]
+        if fat and not gut:
+            self.melden(f"Laufwerk {fat[0]} ist mit FAT32 formatiert und geht deshalb nicht. Es braucht NTFS oder exFAT.")
+
+    def ordner_waehlen(self):
+        gewaehlt = filedialog.askdirectory(parent=self, title="Wohin sollen die Mails?", mustexist=True)
+        if not gewaehlt:
+            return
+        ziel = Path(gewaehlt)
+        with contextlib.suppress(OSError):
+            if any(ziel.iterdir()) and not g.Ablage(ziel, "").marke.exists():
+                ziel /= ORDNER
+        self.eigener = str(ziel)
+        self.auswahl[self.eigener] = self.eigener
+        self.laufwerk["values"] = list(self.auswahl)
+        self.laufwerk.set(self.eigener)
+
+    def melden(self, text, farbe=ROT):
+        self.meldung.configure(text=text, fg=farbe)
+
+    def einrichten(self):
+        ziel = self.auswahl.get(self.laufwerk.get())
+        kennwort = self.kennwort.get()
+        if not self.adresse.get().strip():
+            return self.melden("Bitte die GMX-Adresse eintragen.")
+        if not kennwort.strip() and not self.einstellungen:
+            return self.melden("Bitte das App-Passwort von GMX eintragen.")
+        if not ziel:
+            return self.melden("Bitte ein Laufwerk auswählen.")
+        self.los.configure(state="disabled")
+        self.melden("Einen Moment …", GRAU)
+        angaben = self.adresse.get(), ziel, kennwort, self.uhrzeit.get()
+
+        def arbeit():
+            g.einrichten(*angaben, melden=lambda text: self.post.put(lambda: self.melden(f"{text} …", GRAU)))
+            return g.einstellungen_laden()
+
+        def danach(einstellungen, fehler):
+            if fehler:
+                self.los.configure(state="normal")
+                return self.melden(fehler)
+            with contextlib.suppress(tk.TclError):       # das App-Passwort nicht in der Zwischenablage lassen
+                if kennwort.strip() and self.clipboard_get().strip() == kennwort.strip():
+                    self.clipboard_clear()
+            self.einstellungen = einstellungen
+            self.uebersicht()
+            self.sichern()
+        self.im_hintergrund(arbeit, danach)
+
+    # ------------------------------------------------------------ Übersicht
+
+    def uebersicht(self):
+        self.neue_seite()
+        self.seite_name = "uebersicht"
+        self.unbind("<Return>")
+        s = self.seite
+        self.kopf = self.text(s, "", 18, fett=True)
+        self.kopf.grid(columnspan=3, sticky="w")
+        self.einzelheiten = self.text(s, "")
+        self.einzelheiten.grid(columnspan=3, sticky="w", pady=(self.p(4), self.p(10)))
+        self.balken = ttk.Progressbar(s, length=self.p(390), maximum=1.0)
+        self.balken.grid(columnspan=3, sticky="ew", pady=(0, self.p(12)))
+        unten = tk.Frame(s, bg=WEISS)
+        unten.grid(columnspan=3, sticky="ew")
+        self.los = self.knopf(unten, "Jetzt sichern", self.sichern, gross=True)
+        self.los.pack(side="left")
+        self.aendern = self.knopf(unten, "Ändern", self.formular)
+        self.aendern.pack(side="right", padx=(self.p(6), 0))
+        self.knopf(unten, "Mails ansehen", self.mails_oeffnen).pack(side="right", padx=(self.p(30), 0))
+        self.gezeigt = None
+        self.stand_zeigen()
+
+    def stand_zeigen(self):
+        stand = stand_lesen()
+        if stand is not None:
+            self.stand = stand
+        if self.gestartet:
+            if self.stand and self.stand.get("beginn", 0) >= self.gestartet:
+                self.gestartet = 0
+            elif self.stand and self.stand.get("laeuft") and time.time() - self.stand.get("zeit", 0) < STILL_NACH:
+                self.gestartet = 0                # es lief schon eine
+            elif time.time() - self.gestartet > START_FRIST:
+                self.startfehler("Windows hat die Sicherung nicht gestartet. Bitte den PC neu starten und es noch einmal "
+                                 "versuchen.")
+        if self.gestartet:
+            bild = BLAU, "Sicherung startet", "Einen Moment …", None, True
+        else:
+            bild = lage(self.stand, self.einstellungen["uhrzeit"], g.letzter_erfolg())
+        if bild == self.gezeigt:
+            return
+        vorher, self.gezeigt = self.gezeigt, bild
+        farbe, kopf, text, anteil, laeuft = bild
+        self.kopf.configure(text=kopf, fg=farbe)
+        self.einzelheiten.configure(text=text)
+        if laeuft:
+            self.balken.grid()
+        else:
+            self.balken.grid_remove()
+        self.balken.stop()
+        if laeuft and anteil is None:
+            self.balken.configure(mode="indeterminate")
+            self.balken.start(20)
+        else:
+            self.balken.configure(mode="determinate", value=anteil or 0)
+        if vorher is None or vorher[4] != laeuft:
+            for knopf in (self.los, self.aendern):
+                knopf.configure(state="disabled" if laeuft else "normal")
+
+    def startfehler(self, text):
+        self.gestartet = 0
+        self.stand = {"fehler": text, "zeit": time.time()}
+        with contextlib.suppress(OSError):
+            (g.PROGRAMM / "zustand.json").unlink()        # sonst stünde gleich wieder der alte Stand da
+
+    def sichern(self):
+        self.gestartet = time.time()
+        self.stand_zeigen()
+        self.im_hintergrund(g.aufgabe_starten, lambda _, fehler: self.startfehler(fehler) if fehler else None)
+
+    def mails_oeffnen(self):
+        ordner = Path(self.einstellungen["ziel"])
+        try:
+            os.startfile(ordner / "Mails" if (ordner / "Mails").exists() else ordner)
+        except (AttributeError, OSError):
+            self.einzelheiten.configure(text=f"{ordner} ist nicht da. Ist das Laufwerk angeschlossen?")
+
+
+def main():
+    g.protokoll_oeffnen("fenster.log")
+    if g.WINDOWS:
+        with contextlib.suppress(AttributeError, OSError):
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)      # sonst ist die Schrift auf manchen Bildschirmen unscharf
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(TITEL)
+    try:
+        with g.sperre("fenster.lock", "Das Fenster ist schon offen."):
+            Fenster().mainloop()
+    except g.LaeuftSchon:
+        fenster = ctypes.windll.user32.FindWindowW("TkTopLevel", TITEL)
+        ctypes.windll.user32.ShowWindow(fenster, 9)             # 9 = wiederherstellen
+        ctypes.windll.user32.SetForegroundWindow(fenster)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

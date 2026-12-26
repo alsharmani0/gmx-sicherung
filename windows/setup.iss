@@ -1,0 +1,58 @@
+; Baut GMX-Sicherung-Setup.exe. Aufruf im Projektordner: iscc /DVersion=1.0 windows\setup.iss
+; Der Ordner paket muss vorher gefuellt sein, siehe .github/workflows/windows.yml
+
+[Setup]
+AppId={{6B0C2A52-3E0F-4C1B-9D55-0B7C5B1E7A41}
+AppName=GMX-Sicherung
+AppVersion={#Version}
+AppPublisher=GMX-Sicherung
+SourceDir=..
+OutputDir=ausgabe
+OutputBaseFilename=GMX-Sicherung-Setup
+SetupIconFile=symbol.ico
+UninstallDisplayIcon={app}\symbol.ico
+; Alles liegt im Benutzerordner. So braucht niemand Administratorrechte.
+PrivilegesRequired=lowest
+DefaultDirName={%USERPROFILE}\GMX-Sicherung
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
+DisableFinishedPage=yes
+CloseApplications=force
+RestartApplications=no
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+WizardStyle=modern
+Compression=lzma2/max
+SolidCompression=yes
+
+[Languages]
+Name: "de"; MessagesFile: "compiler:Languages\German.isl"
+
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\python"
+
+[Files]
+Source: "paket\*"; DestDir: "{app}"; Excludes: "Starten.cmd"; Flags: recursesubdirs ignoreversion
+
+[Icons]
+Name: "{autodesktop}\GMX-Sicherung"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\gmx_fenster.py"""; WorkingDir: "{app}"; IconFilename: "{app}\symbol.ico"; AppUserModelID: "GMX-Sicherung"
+Name: "{autoprograms}\GMX-Sicherung"; Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\gmx_fenster.py"""; WorkingDir: "{app}"; IconFilename: "{app}\symbol.ico"; AppUserModelID: "GMX-Sicherung"
+
+[Run]
+Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\gmx_fenster.py"""; WorkingDir: "{app}"; Flags: nowait skipifsilent
+
+[UninstallRun]
+Filename: "{app}\python\pythonw.exe"; Parameters: """{app}\gmx_sicherung.py"" entfernen"; WorkingDir: "{app}"; Flags: waituntilterminated; RunOnceId: "entfernen"
+
+; Nur eigene Dateien, einzeln genannt. Nie den ganzen Ordner: Es koennte ja jemand etwas hineingelegt haben.
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\python"
+Type: filesandordirs; Name: "{app}\__pycache__"
+Type: files; Name: "{app}\protokoll.log*"
+Type: files; Name: "{app}\fenster.log*"
+Type: files; Name: "{app}\zustand.*"
+Type: files; Name: "{app}\letzter_erfolg"
+Type: files; Name: "{app}\*.lock"
+Type: dirifempty; Name: "{app}"

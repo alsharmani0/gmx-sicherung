@@ -1,0 +1,155 @@
+"""Tests für das Fenster. Es wird wirklich geöffnet, aber nur kurz und unsichtbar."""
+
+import json
+import time
+import tkinter as tk
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import gmx_fenster as f
+import gmx_sicherung as g
+from test_gmx_sicherung import ADRESSE, KENNWORT, Sicherung as Grundlage
+
+GB = 10**9
+
+
+class Lage(unittest.TestCase):
+    def test_alle_zustaende(self):
+        jetzt = time.time()
+        fertig = {"laeuft": False, "zeit": jetzt, "gesamt": 12345, "neu": 7, "probleme": 0, "verloren": 0}
+        for stand, farbe, kopf, stichwort in (
+                (None, f.GRAU, "Noch nichts gesichert", "Jetzt sichern"),
+                ({}, f.GRAU, "Noch nichts gesichert", ""),
+                ({"laeuft": True, "zeit": jetzt, "schritt": "Verbindung zu GMX"}, f.BLAU, "Sicherung läuft", "Verbindung"),
+                ({"laeuft": True, "zeit": jetzt - 99, "schritt": "x"}, f.ROT, "Sicherung unterbrochen", "PC aus"),
+                (fertig, f.GRUEN, "Alles gesichert", "12.345 Mails liegen auf dem Laufwerk, 7 davon neu"),
+                ({**fertig, "fehler": "Das Laufwerk ist voll."}, f.ROT, "Sicherung hat nicht geklappt", "voll"),
+                ({**fertig, "probleme": 2}, f.ROT, "Nicht alles gesichert", "2-mal"),
+                ({**fertig, "verloren": 3}, f.ROT, "Dateien fehlen", "3 früher gesicherte")):
+            with self.subTest(kopf):
+                bild = f.lage(stand, "12:00", jetzt - 86400)
+                self.assertEqual(bild[:2], (farbe, kopf))
+                self.assertIn(stichwort, bild[2])
+                self.assertEqual("Zuletzt vollständig" in bild[2], farbe == f.ROT and kopf != "Dateien fehlen")
+        bild = f.lage({"laeuft": True, "zeit": jetzt, "schritt": "Ordner 1 von 4: Gesendet", "nr": 50, "von": 200}, "12:00")
+        self.assertEqual(bild[3:], (0.25, True))
+        self.assertIn("50 von 200 neuen Mails", bild[2])
+
+
+class Bedienung(Grundlage):
+    """Klickt sich gegen den nachgebauten Server durch. Statt der Windows-Aufgabe läuft die Sicherung direkt."""
+
+    def setUp(self):
+        super().setUp()
+        self.ziel.joinpath("_verwaltung", "sicherung.json").unlink()      # hier richtet das Fenster ein
+        self.platten = {"E:\\": g._Laufwerk(str(self.ziel.parent), "Elements", "NTFS", 900 * GB)}
+        for name, wert in {"laufwerksbuchstaben": lambda: list(self.platten), "laufwerk_ansehen": lambda w: self.platten.get(w)
+                           or g._Laufwerk(w, "", "NTFS", GB), "aufgabe_anlegen": lambda uhrzeit: None,
+                           "aufgabe_starten": lambda: g.befehl_sichern(True), "kennwort_laden": lambda: KENNWORT}.items():
+            p = mock.patch.object(g, name, wert)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def oeffnen(self):
+        try:
+            fenster = f.Fenster()
+        except tk.TclError as fehler:
+            self.skipTest(f"kein Bildschirm: {fehler}")
+        fenster.withdraw()
+        self.ablage = None                     # die echte Zwischenablage bleibt in Ruhe
+        fenster.clipboard_get = self.einfuegen
+        fenster.clipboard_clear = lambda: setattr(self, "ablage", None)
+        self.addCleanup(fenster.destroy)
+        return fenster
+
+    def einfuegen(self):
+        if self.ablage is None:
+            raise tk.TclError("leer")
+        return self.ablage
+
+    def warten(self, fenster, bis, sekunden=20):
+        ende = time.time() + sekunden
+        while not bis():
+            self.assertLess(time.time(), ende, "Fenster hängt")
+            fenster.update()
+            time.sleep(0.01)
+
+    def test_einrichten_und_sichern(self):
+        w = self.oeffnen()
+        self.warten(w, lambda: w.laufwerk.get().startswith("E:") or "Elements" in w.laufwerk.get())
+        w.los.invoke()
+        self.assertIn("GMX-Adresse", w.meldung["text"])
+        w.adresse.set(ADRESSE)
+        w.los.invoke()
+        self.assertIn("App-Passwort", w.meldung["text"])
+        w.kennwort.set("falsch")
+        w.los.invoke()
+        self.warten(w, lambda: "abgelehnt" in w.meldung["text"])
+        self.assertEqual(str(w.los["state"]), "normal")
+        w.einfuegen()
+        self.assertEqual(w.kennwort.get(), "falsch")
+        self.ablage = KENNWORT + "\n"
+        w.einfuegen()
+        self.assertEqual(w.kennwort.get(), KENNWORT)
+        w.los.invoke()
+        self.warten(w, lambda: w.seite_name == "uebersicht" and w.kopf["text"] == "Alles gesichert")
+        self.assertIn("5 Mails liegen auf dem Laufwerk, 5 davon neu", w.einzelheiten["text"])
+        self.assertEqual(len(self.mails()), 5)
+        self.assertIsNone(self.ablage)
+
+        w.aendern.invoke()                    # Einstellungen öffnen, nichts ändern, Passwort leer
+        self.warten(w, lambda: self.ziel.name in w.laufwerk.get())
+        self.assertEqual((w.adresse.get(), w.kennwort.get()), (ADRESSE, ""))
+        w.los.invoke()
+        self.warten(w, lambda: w.seite_name == "uebersicht" and "0 davon neu" in w.einzelheiten["text"])
+
+    def test_laufwerk_auswaehlen(self):
+        self.platten.clear()
+        w = self.oeffnen()
+        self.warten(w, lambda: "anstecken" in w.laufwerk.get())
+        w.adresse.set(ADRESSE)
+        w.kennwort.set(KENNWORT)
+        w.los.invoke()
+        self.assertIn("Laufwerk auswählen", w.meldung["text"])
+        self.platten["F:\\"] = g._Laufwerk("F:\\", "Stick", "FAT32", 8 * GB)
+        self.warten(w, lambda: "FAT32" in w.meldung["text"])
+        self.platten["E:\\"] = g._Laufwerk("E:\\", "Elements", "exFAT", 900 * GB)
+        self.warten(w, lambda: w.laufwerk.get() == "E: Elements (900 GB frei)")
+        self.platten["G:\\"] = g._Laufwerk("G:\\", "Zweite", "NTFS", 500 * GB)
+        self.platten["C:\\"] = g._Laufwerk("C:\\", "Windows", "NTFS", 100 * GB)
+        self.warten(w, lambda: len(w.laufwerk["values"]) == 3)
+        self.assertEqual(w.laufwerk.get(), "E: Elements (900 GB frei)")       # die Wahl bleibt
+        self.assertIn("nur auf diesem PC", w.laufwerk["values"][-1])
+        voll = self.ziel.with_name("Voll")
+        voll.mkdir()
+        (voll / "x.txt").touch()
+        with mock.patch.object(f.filedialog, "askdirectory", return_value=str(voll)):
+            w.ordner_waehlen()
+        self.assertEqual(w.laufwerk.get(), str(voll / "GMX-Mails"))
+
+    def test_aufgabe_startet_nicht(self):
+        self.ziel.joinpath("_verwaltung", "sicherung.json").write_text(json.dumps(
+            {"adresse": ADRESSE, "kennung": self.einstellungen["kennung"]}), "utf-8")
+        (self.programm / "einstellungen.json").write_text(json.dumps({**self.einstellungen, "uhrzeit": "12:00"}), "utf-8")
+        w = self.oeffnen()
+        self.assertEqual(w.kopf["text"], "Noch nichts gesichert")
+        with mock.patch.object(g, "aufgabe_starten"), mock.patch.object(f, "START_FRIST", 0.1):
+            w.los.invoke()
+            self.assertEqual((w.kopf["text"], str(w.los["state"])), ("Sicherung startet", "disabled"))
+            self.warten(w, lambda: w.kopf["text"] == "Sicherung hat nicht geklappt")
+        self.assertIn("nicht gestartet", w.einzelheiten["text"])
+        with mock.patch.object(g, "aufgabe_starten", side_effect=g.Abbruch("Windows hat einen Schritt abgelehnt")):
+            w.los.invoke()
+            self.warten(w, lambda: "abgelehnt" in w.einzelheiten["text"])
+        w.los.invoke()
+        self.warten(w, lambda: w.kopf["text"] == "Alles gesichert")
+
+
+# Die geerbten Tests laufen schon in test_gmx_sicherung.
+for name in [n for n in dir(Grundlage) if n.startswith("test_")]:
+    setattr(Bedienung, name, None)
+del Grundlage
+
+if __name__ == "__main__":
+    unittest.main()

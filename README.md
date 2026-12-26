@@ -1,0 +1,45 @@
+# GMX-Sicherung
+
+Speichert alle Mails eines GMX-Postfachs samt Anhängen auf ein Laufwerk, danach jeden Tag von selbst.
+Für Windows 10 und 11. Bei GMX wird nur gelesen, nichts gelöscht oder verschoben.
+
+## [⬇ Herunterladen](https://github.com/alsharmani0/gmx-sicherung/releases/latest/download/GMX-Sicherung-Setup.exe)
+
+1. **Datei herunterladen und doppelklicken.** Warnt Windows: *Weitere Informationen* > *Trotzdem ausführen*.
+   Danach öffnet sich ein Fenster.
+2. **GMX öffnen** anklicken und anmelden. Oben auf die Initialen klicken, dann:
+   - *E-Mail-Einstellungen* > *POP3/IMAP* > einschalten
+   - *Account verwalten* > *Login & Sicherheit* > *App-Passwörter* > neues anlegen und kopieren
+3. **GMX-Adresse und App-Passwort eintragen, Laufwerk auswählen, „Einrichten und sichern“ anklicken.**
+
+Steht im Fenster „Alles gesichert“, ist alles fertig. Beim ersten Mal kann das Stunden dauern. Das Fenster kann
+zu, der PC muss an bleiben.
+
+![Das Fenster](windows/fenster.png)
+
+## Gut zu wissen
+
+- Die Sicherung läuft jeden Tag, wenn der PC an und dasselbe Windows-Konto angemeldet ist. War er aus, holt sie es nach.
+  Klappt es drei Tage lang nicht, öffnet sich das Fenster von selbst.
+- Auf dem Laufwerk liegt jede Mail als eigene Datei (`.eml`), nach Ordner und Jahr sortiert. `Uebersicht.csv` ist
+  eine Liste für Excel, `Letzter-Lauf.txt` der letzte Bericht.
+- Das Laufwerk braucht NTFS oder exFAT, nicht FAT32.
+- Was bei GMX gelöscht wird, bleibt in der Sicherung.
+- Die Mails liegen unverschlüsselt auf dem Laufwerk. Das App-Passwort speichert Windows verschlüsselt, nur für dieses
+  Windows-Konto.
+- Das ist eine Sicherungskopie, kein Archiv nach den Regeln des Finanzamts (GoBD).
+- Entfernen: Windows-*Einstellungen* > *Apps* > *GMX-Sicherung* > *Deinstallieren*. Die Mails bleiben. Danach das
+  App-Passwort bei GMX löschen.
+
+## Wenn Windows die Datei ganz blockiert
+
+Ist „Smart App Control“ an, lässt Windows 11 Setup-Dateien ohne gekaufte Signatur nicht zu. Dann die
+[ZIP-Datei](https://github.com/alsharmani0/gmx-sicherung/releases/latest/download/GMX-Sicherung.zip) laden, mit
+Rechtsklick > *Alle extrahieren* an einen festen Ort entpacken und dort `Starten.cmd` doppelklicken. Der Ordner muss
+liegen bleiben.
+
+## Für Entwickler
+
+Python ab 3.9 ohne weitere Pakete. `gmx_sicherung.py` sichert, `gmx_fenster.py` ist das Fenster. Tests:
+`python3 -m unittest`. GitHub Actions baut die Setup-Datei und bedient sie auf Windows mit Maus und Tastatur gegen
+einen nachgebauten Mailserver (`windows/probe.py`). Eine neue Fassung entsteht mit einem Tag wie `v1.1`.

@@ -1,0 +1,686 @@
+"""Tests gegen einen nachgebauten IMAP-Server mit Verschlüsselung. Start: python3 -m unittest -v
+
+Der Server kennt nur lesende Befehle. Jeder andere Befehl lässt den Test scheitern.
+"""
+
+import base64
+import csv
+import io
+import json
+import os
+import re
+import shutil
+import socketserver
+import ssl
+import subprocess
+import tempfile
+import threading
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+import gmx_sicherung as g
+
+ADRESSE, KENNWORT = "test@gmx.example", 'geheim"\\1'
+
+
+def mail(betreff="Hallo", von="Erika Muster <erika@example.org>", datum="Tue, 03 Mar 2026 10:15:00 +0100", text="Text\r\n"):
+    return (f"From: {von}\r\nTo: {ADRESSE}\r\nSubject: {betreff}\r\nDate: {datum}\r\n\r\n{text}").encode("utf-8")
+
+
+MIT_ANHANG = (b"From: =?utf-8?q?J=C3=BCrgen_M=C3=BCller?= <j@example.org>\r\nTo: x@example.org\r\n"
+              b"Subject: =?utf-8?b?" + base64.b64encode("Rechnung Nr. 5/2026: Tür".encode()) + b"?=\r\n"
+              b"Date: Mon, 02 Mar 2026 08:00:00 +0100\r\nMIME-Version: 1.0\r\n"
+              b"Content-Type: multipart/mixed; boundary=G\r\n\r\n--G\r\nContent-Type: text/plain\r\n\r\nAnbei\r\n"
+              b"--G\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"Rechnung.pdf\"\r\n"
+              b"Content-Transfer-Encoding: base64\r\n\r\n" + base64.b64encode(bytes(range(256))) + b"\r\n--G--\r\n")
+
+
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = daemon_threads = True
+
+    def __init__(self, kontext, port=0):
+        self.kontext = kontext
+        self.ordner = {}            # Name -> {"gueltig": int, "mails": {uid: bytes}}
+        self.nicht_waehlbar = {"Archiv"}
+        self.kennwort = KENNWORT
+        self.befehle = []
+        self.abriss_bei = {}        # UID -> wie oft die Verbindung mitten in der Mail abreißt
+        self.verweigert = set()     # UIDs, die der Server mit NO beantwortet
+        self.verschwunden = set()   # UIDs, die zwischen Liste und Abruf gelöscht wurden
+        self.nach_abriss = lambda: None
+        super().__init__(("127.0.0.1", port), Sitzung)
+        threading.Thread(target=self.serve_forever, args=(0.02,), daemon=True).start()
+
+    def handle_error(self, *_):
+        pass
+
+
+class Sitzung(socketserver.StreamRequestHandler):
+    def setup(self):
+        self.request = self.server.kontext.wrap_socket(self.request, server_side=True)
+        super().setup()
+
+    def sende(self, *zeilen):
+        for z in zeilen:
+            self.wfile.write((z if isinstance(z, bytes) else z.encode()) + b"\r\n")
+
+    def handle(self):
+        s, gewaehlt, angemeldet = self.server, None, False
+        self.sende("* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] bereit")
+        while zeile := self.rfile.readline().decode().rstrip("\r\n"):
+            marke, _, rest = zeile.partition(" ")
+            befehl = rest.split(" ")[0].upper()
+            s.befehle.append("LOGIN" if befehl == "LOGIN" else rest)
+            if befehl == "CAPABILITY":
+                self.sende("* CAPABILITY IMAP4rev1 AUTH=PLAIN", f"{marke} OK fertig")
+            elif befehl == "LOGIN":
+                geschuetzt = s.kennwort.replace("\\", "\\\\").replace('"', '\\"')
+                angemeldet = rest in (f'LOGIN {ADRESSE} "{geschuetzt}"', f'LOGIN "{ADRESSE}" "{geschuetzt}"')
+                self.sende(f"{marke} OK fertig" if angemeldet else f"{marke} NO [AUTHENTICATIONFAILED] authentication failed")
+            elif befehl == "LOGOUT":
+                self.sende("* BYE", f"{marke} OK fertig")
+                return
+            elif not angemeldet:
+                self.sende(f"{marke} BAD nicht angemeldet")
+            elif befehl == "LIST":
+                for name in (*s.nicht_waehlbar, *s.ordner):
+                    merkmal = "\\Noselect \\HasChildren" if name in s.nicht_waehlbar else "\\HasNoChildren"
+                    if name.startswith("Lit"):      # manche Server schicken den Namen als Literal
+                        self.sende(f'* LIST ({merkmal}) "/" {{{len(name)}}}', name)
+                    else:
+                        self.sende(f'* LIST ({merkmal}) "/" "{name}"')
+                self.sende(f"{marke} OK fertig")
+            elif befehl == "EXAMINE":
+                gewaehlt = s.ordner.get(rest[len("EXAMINE "):].strip('"'))
+                if gewaehlt is None:
+                    self.sende(f"{marke} NO gibt es nicht")
+                else:
+                    self.sende(f"* {len(gewaehlt['mails'])} EXISTS", "* 0 RECENT",
+                               f"* OK [UIDVALIDITY {gewaehlt['gueltig']}] ok", f"{marke} OK [READ-ONLY] fertig")
+            elif rest == "UID FETCH 1:* (UID RFC822.SIZE)":
+                for nr, (uid, inhalt) in enumerate(gewaehlt["mails"].items(), 1):
+                    self.sende(f"* {nr} FETCH (UID {uid} RFC822.SIZE {len(inhalt)})")
+                self.sende(f"{marke} OK fertig")
+            elif treffer := re.fullmatch(r"UID FETCH (\d+) \(UID INTERNALDATE BODY\.PEEK\[\]\)", rest):
+                uid = int(treffer.group(1))
+                inhalt = gewaehlt["mails"].get(uid)
+                if uid in s.verweigert:
+                    self.sende(f"{marke} NO geht nicht")
+                    continue
+                if inhalt is None or uid in s.verschwunden:
+                    gewaehlt["mails"].pop(uid, None)
+                    self.sende(f"{marke} OK fertig")
+                    continue
+                kopf = f"* 1 FETCH (UID {uid} INTERNALDATE \"05-Jan-2024 09:30:00 +0100\" BODY[] {{{len(inhalt)}}}"
+                hinten = ")"
+                if uid % 2:                         # Reihenfolge der Angaben ist dem Server freigestellt
+                    kopf = f"* 1 FETCH (BODY[] {{{len(inhalt)}}}"
+                    hinten = f" UID {uid} INTERNALDATE \"05-Jan-2024 09:30:00 +0100\" FLAGS ())"
+                if s.abriss_bei.get(uid, 0) > 0:
+                    s.abriss_bei[uid] -= 1
+                    self.wfile.write(kopf.encode() + b"\r\n" + inhalt[:len(inhalt) // 2])
+                    s.nach_abriss()
+                    return
+                self.sende("* 7 FETCH (UID 999999 FLAGS (\\Seen))", kopf)      # ungefragte Meldung davor
+                self.wfile.write(inhalt)
+                self.sende(hinten, f"{marke} OK fertig")
+            elif treffer := re.fullmatch(r"UID SEARCH UID (\d+)", rest):
+                uid = int(treffer.group(1))
+                da = uid in gewaehlt["mails"]
+                self.sende(f"* SEARCH{f' {uid}' if da else ''}", f"{marke} OK fertig")
+            else:
+                self.sende(f"{marke} BAD unbekannt")
+
+
+class Sicherung(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.zert = Path(tempfile.mkdtemp())
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost",
+                        "-addext", "subjectAltName=DNS:localhost", "-addext", "keyUsage=critical,digitalSignature,keyCertSign",
+                        "-keyout", cls.zert / "k.pem", "-out", cls.zert / "z.pem"], check=True, capture_output=True)
+        cls.addClassCleanup(shutil.rmtree, cls.zert)
+
+    def setUp(self):
+        ordner = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, ordner)
+        self.ziel, self.programm = ordner / "Laufwerk" / "GMX-Mails", ordner / "Programm"
+        self.programm.mkdir()
+        kontext = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        kontext.load_cert_chain(self.zert / "z.pem", self.zert / "k.pem")
+        self.server = Server(kontext)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.server.ordner = {
+            "INBOX": {"gueltig": 7, "mails": {1: mail(), 2: MIT_ANHANG, 5: mail("Dritte")}},
+            "Entw&APw-rfe": {"gueltig": 8, "mails": {1: mail("Entwurf")}},
+            "Leer": {"gueltig": 9, "mails": {}},
+            "Kunden/M&APw-ller &- Co": {"gueltig": 10, "mails": {3: mail("Angebot")}},
+        }
+        for name, wert in {"SERVER": "localhost", "PORT": self.server.server_address[1], "PROGRAMM": self.programm,
+                           "WARTEZEITEN": (0, 0), "RESERVE": 0,
+                           "tls_kontext": lambda: ssl.create_default_context(cafile=self.zert / "z.pem")}.items():
+            p = mock.patch.object(g, name, wert)
+            p.start()
+            self.addCleanup(p.stop)
+        g.log.handlers.clear()
+        g.log.propagate = False
+        self.einstellungen = {"adresse": ADRESSE, "ziel": str(self.ziel), "kennung": g.ziel_anlegen(self.ziel, ADRESSE)}
+
+    def tearDown(self):
+        for befehl in self.server.befehle:
+            self.assertRegex(befehl, r"^(CAPABILITY|LOGIN|LOGOUT|LIST|EXAMINE|UID FETCH .*(SIZE\)|PEEK\[\]\))|UID SEARCH)")
+
+    def lauf(self):
+        return g.sichern(self.einstellungen, KENNWORT)
+
+    def mails(self):
+        return sorted(p.relative_to(self.ziel).as_posix() for p in self.ziel.rglob("*.eml"))
+
+    def abrufe(self):
+        return sum("BODY.PEEK" in b for b in self.server.befehle)
+
+    def bericht(self):
+        return (self.ziel / "Letzter-Lauf.txt").read_text("utf-8-sig")
+
+    def test_alles_bytegenau_und_beim_zweiten_mal_nichts(self):
+        self.assertTrue(self.lauf())
+        self.assertEqual(self.mails(), [
+            "Mails/Entwürfe/2026/2026-03-03_1015_Erika Muster_Entwurf_1.eml",
+            "Mails/Kunden/Müller & Co/2026/2026-03-03_1015_Erika Muster_Angebot_3.eml",
+            "Mails/Posteingang/2026/2026-03-02_0800_Jürgen Müller_Rechnung Nr. 5 2026 Tür_2.eml",
+            "Mails/Posteingang/2026/2026-03-03_1015_Erika Muster_Dritte_5.eml",
+            "Mails/Posteingang/2026/2026-03-03_1015_Erika Muster_Hallo_1.eml"])
+        self.assertEqual((self.ziel / self.mails()[2]).read_bytes(), MIT_ANHANG)
+        self.assertIn("Ergebnis: vollständig", self.bericht())
+        self.assertIn("Posteingang: 3 bei GMX, 3 gesichert", self.bericht())
+        with open(self.ziel / "Uebersicht.csv", encoding="utf-8-sig", newline="") as datei:
+            zeilen = list(csv.reader(datei, delimiter=";"))
+        self.assertEqual(len(zeilen), 6)
+        self.assertEqual(zeilen[-1][3:5], ["Rechnung Nr. 5/2026: Tür", "Rechnung.pdf"])
+        vorher = self.abrufe()
+        self.assertTrue(self.lauf())
+        self.assertEqual(self.abrufe(), vorher)
+
+    def test_neue_kommen_dazu_geloeschte_bleiben(self):
+        self.lauf()
+        self.server.ordner["INBOX"]["mails"] = {9: mail("Neu")}
+        self.assertTrue(self.lauf())
+        self.assertEqual(len(self.mails()), 6)
+
+    def test_abriss_mitten_in_der_mail(self):
+        self.server.abriss_bei = {2: 2}
+        self.assertTrue(self.lauf())
+        self.assertEqual((self.ziel / self.mails()[2]).read_bytes(), MIT_ANHANG)
+
+    def test_eine_mail_reisst_immer_ab_der_rest_kommt(self):
+        self.server.abriss_bei = {2: 99}
+        self.assertFalse(self.lauf())
+        self.assertEqual(len(self.mails()), 4)
+        self.assertIn("UNVOLLSTÄNDIG", self.bericht())
+        self.server.abriss_bei = {}
+        self.assertTrue(self.lauf())
+        self.assertEqual(len(self.mails()), 5)
+
+    def test_dauernde_abrisse_brechen_ab(self):
+        self.server.ordner["INBOX"]["mails"] = {n: mail(str(n)) for n in range(1, 21)}
+        self.server.abriss_bei = dict.fromkeys(range(1, 21), 99)
+        with self.assertRaises(g.Abbruch):
+            self.lauf()
+        self.assertLessEqual(self.server.befehle.count("LOGIN"), 10)
+        self.assertIn("ABGEBROCHEN", self.bericht())
+
+    def test_verweigerte_und_verschwundene_mail(self):
+        self.server.verweigert, self.server.verschwunden = {2}, {5}
+        self.assertFalse(self.lauf())
+        self.assertIn("Posteingang, Mail Nr. 2: GMX liefert die Mail nicht", self.bericht())
+        self.assertIn("Posteingang: 2 bei GMX, 1 gesichert", self.bericht())
+
+    def test_falsches_kennwort_nur_ein_versuch(self):
+        self.server.kennwort = "anders"
+        with self.assertRaises(g.AnmeldeFehler):
+            self.lauf()
+        self.assertEqual(self.server.befehle.count("LOGIN"), 1)
+
+    def test_falsches_zertifikat(self):
+        with mock.patch.object(g, "tls_kontext", ssl.create_default_context), self.assertRaisesRegex(g.Abbruch, "Verschlüsselung"):
+            self.lauf()
+        self.assertNotIn("LOGIN", self.server.befehle)
+
+    def test_neu_nummerierter_ordner_gibt_keine_doppelten(self):
+        self.lauf()
+        alt = self.server.ordner["INBOX"]
+        self.server.ordner["INBOX"] = {"gueltig": 70, "mails": {u + 100: m for u, m in alt["mails"].items()}}
+        self.assertTrue(self.lauf())
+        self.assertEqual(len(self.mails()), 5)
+
+    def test_fehlende_und_beschaedigte_datei_wird_ersetzt(self):
+        self.lauf()
+        pfade = [self.ziel / p for p in self.mails()]
+        pfade[2].unlink()
+        pfade[3].write_bytes(b"")
+        self.assertTrue(self.lauf())
+        self.assertEqual(pfade[2].read_bytes(), MIT_ANHANG)
+        self.assertIn(mail("Dritte"), [p.read_bytes() for p in self.ziel.rglob("*.eml")])
+
+    def test_stand_nach_stromausfall(self):
+        self.lauf()
+        stand = self.ziel / "_verwaltung" / "stand.jsonl"
+        stand.write_bytes(stand.read_bytes()[:-40])
+        self.assertTrue(self.lauf())
+        self.assertEqual(len(self.mails()), 5)
+        vorher = self.abrufe()
+        self.assertTrue(self.lauf())
+        self.assertEqual(self.abrufe(), vorher)
+
+    def test_laufwerk_fehlt_oder_ist_ein_anderes(self):
+        self.ziel.rename(self.ziel.with_name("weg"))
+        with self.assertRaises(g.ZielFehler):
+            self.lauf()
+        self.assertFalse(self.ziel.exists())
+        g.ziel_anlegen(self.ziel, "andere@gmx.example")
+        with self.assertRaises(g.ZielFehler):
+            self.lauf()
+        self.assertEqual(self.server.befehle, [])
+
+    def test_laufwerk_verschwindet_waehrend_des_laufs(self):
+        echt = os.fsync
+
+        def weg(nr):
+            echt(nr)
+            self.ziel.rename(self.ziel.with_name("weg"))
+        with mock.patch.object(os, "fsync", weg), self.assertRaises(g.ZielFehler):
+            self.lauf()
+        self.assertFalse(self.ziel.exists())
+
+    def test_zu_wenig_platz(self):
+        with mock.patch.object(g, "RESERVE", 10**18), self.assertRaisesRegex(g.ZielFehler, "Laufwerk ist voll"):
+            self.lauf()
+        self.assertEqual(self.mails(), [])
+        self.assertIn("ABGEBROCHEN", self.bericht())
+
+    def test_boesartige_und_kaputte_mails(self):
+        boese = {
+            2: mail("../../../../Windows/System32/x"), 4: mail("=HYPERLINK(\"http://x\")", von="=1+1"),
+            6: mail("CON", von="NUL <a@b>"), 8: mail("a" * 500 + "." * 50), 10: mail("😀" * 200, von="😀" * 100),
+            12: mail("Datum", datum="Fri, 99 Foo 2099 99:99:99"), 14: mail("Zukunft", datum="Fri, 01 Jan 2060 00:00:00 +0000"),
+            16: b"", 18: b"\xff\xfe\x00\x01" * 50, 20: b"Subject: =?utf-8?b?w4?=\r\nFrom: \"\r\nDate: \r\n\r\n",
+            22: b"Content-Type: multipart/mixed; boundary=\r\nSubject: \xfc\xe4\r\n\r\n--", 24: mail("\u202egpj.exe\u200b"),
+            28: b"Subject: Grenze\r\nContent-Type: multipart/mixed; boundary*=idna'en'xyz\r\n\r\nx",
+            30: b"Content-Type: message/rfc822\r\n\r\n" * 1500,
+            26: b"From: a@b\r\nContent-Type: ;;;=\r\nContent-Disposition: attachment; filename*=x''%ff\r\nTo: <<>>,;:@\r\n\r\nx",
+        }
+        self.server.ordner = {"INBOX": {"gueltig": 1, "mails": boese}, "../..": {"gueltig": 2, "mails": {2: mail()}},
+                              "CON": {"gueltig": 3, "mails": {2: mail()}}, "Literal &AOQ-": {"gueltig": 4, "mails": {2: mail()}}}
+        self.assertTrue(self.lauf(), self.bericht())
+        dateien = self.mails()
+        self.assertEqual(len(dateien), len(boese) + 3)
+        for d in dateien:
+            for teil in d.split("/"):
+                self.assertLessEqual(len(teil.encode()), 143, teil)      # Grenze verschlüsselter Synology-Ordner
+                self.assertNotRegex(teil, r'[<>:"\\|?*\x00-\x1f\u200b\u202e]|[ .]$|^(CON|NUL)(\.|$)')
+        self.assertEqual({(self.ziel / d).read_bytes() for d in dateien}, {*boese.values(), mail()})
+        self.assertIn("Mails/Literal ä/2026/2026-03-03_1015_Erika Muster_Hallo_2.eml", dateien)
+        self.assertEqual(sum("/2024/2024-01-05_0930" in d for d in dateien), 9)    # Eingangsdatum statt Unsinn
+        with open(self.ziel / "Uebersicht.csv", encoding="utf-8-sig", newline="") as datei:
+            for zeile in csv.reader(datei, delimiter=";"):
+                for zelle in zeile[1:5]:
+                    self.assertNotRegex(zelle, r"^\s*[=+@-]")
+
+    def test_ordner_nach_abriss_neu_nummeriert(self):
+        self.server.abriss_bei = {2: 1}
+
+        def neu_nummerieren():
+            self.server.ordner["INBOX"] = {"gueltig": 70, "mails": {n: mail(f"Neu {n}") for n in range(1, 7)}}
+        self.server.nach_abriss = neu_nummerieren
+        self.assertTrue(self.lauf())        # der zweite Durchgang holt die neuen Nummern
+        self.assertEqual(len(self.mails()), 1 + 6 + 2)
+        stand = [json.loads(z) for z in (self.ziel / "_verwaltung" / "stand.jsonl").read_text("utf-8").splitlines()]
+        self.assertEqual([(e["gueltig"], e["uid"]) for e in stand if e["ordner"] == "INBOX"], [(7, 1)] + [(70, n) for n in range(1, 7)])
+
+    def test_ordner_geht_nach_abriss_nicht_auf(self):
+        self.server.abriss_bei = {1: 1}
+        self.server.nach_abriss = lambda: self.server.ordner.update(INBOX=None)
+        self.assertFalse(self.lauf())
+        self.assertIn("Posteingang: NICHT GESICHERT", self.bericht())
+        self.assertEqual(len(self.mails()), 2)
+
+    def test_unmoegliches_eingangsdatum(self):
+        with mock.patch.object(g.imaplib, "Internaldate2tuple", side_effect=OSError(22, "Invalid argument")):
+            self.assertTrue(self.lauf())
+        self.assertEqual(self.server.befehle.count("LOGIN"), 1)
+
+    def test_neu_nummeriert_braucht_keinen_platz(self):
+        self.lauf()
+        self.server.ordner["INBOX"]["gueltig"] = 70
+        with mock.patch.object(g, "RESERVE", 10**18):
+            self.assertTrue(self.lauf())
+
+    def test_schreibschutz_laedt_nichts_herunter(self):
+        verwaltung = self.ziel / "_verwaltung"
+        verwaltung.chmod(0o555)
+        self.addCleanup(verwaltung.chmod, 0o755)
+        with self.assertRaisesRegex(g.ZielFehler, "nicht geschrieben"):
+            self.lauf()
+        self.assertEqual(self.server.befehle, [])
+
+    def test_virenscanner_loescht_datei(self):
+        echt = os.replace
+
+        def loeschen(von, nach):
+            echt(von, nach)
+            if "Hallo" in str(nach):
+                os.unlink(nach)
+        with mock.patch.object(os, "replace", loeschen):
+            self.assertFalse(self.lauf())
+        self.assertIn("Posteingang: 3 bei GMX, 2 gesichert", self.bericht())
+        self.assertIn("1 Mails fehlen auf dem Laufwerk", self.bericht())
+
+    def test_bei_gmx_und_auf_dem_laufwerk_geloescht(self):
+        self.lauf()
+        (self.ziel / self.mails()[0]).unlink()
+        self.server.ordner["Entw&APw-rfe"]["mails"].clear()
+        self.assertTrue(self.lauf())
+        self.assertIn("vollständig, ABER 1 früher gesicherte Mails fehlen", self.bericht())
+        self.assertIn("Insgesamt auf dem Laufwerk: 4\n", self.bericht())
+
+    def test_fehlendes_wurzelzertifikat_wird_einmal_nachgeladen(self):
+        richtig, kontexte = g.tls_kontext, [ssl.create_default_context]
+        with mock.patch.object(g, "WINDOWS", True), \
+                mock.patch.object(g, "tls_kontext", lambda: (kontexte.pop() if kontexte else richtig)()), \
+                mock.patch.object(g, "wurzelzertifikat_holen") as holen:
+            postfach = g.Postfach(ADRESSE, KENNWORT)
+            postfach.verbinden()
+            postfach.trennen()
+        holen.assert_called_once()
+
+    def test_mail_wird_waehrend_des_laufs_verschoben(self):
+        for wann in ("ordner_oeffnen", "mail_holen"):
+            with self.subTest(wann):
+                eingang, alt = {}, {1: mail(wann)}
+                self.server.ordner = {"INBOX": {"gueltig": 20, "mails": eingang}, wann: {"gueltig": 21, "mails": alt}}
+                echt = getattr(g.Postfach, wann)
+
+                def verschieben(postfach, was):
+                    if was in (wann, 1) and alt:
+                        eingang[len(self.mails()) + 50] = alt.pop(1)
+                    return echt(postfach, was)
+                with mock.patch.object(g.Postfach, wann, verschieben):
+                    self.assertTrue(self.lauf(), self.bericht())
+                self.assertIn(mail(wann), [p.read_bytes() for p in self.ziel.rglob("*.eml")])
+
+    def test_postfach_kommt_nicht_zur_ruhe(self):
+        echt, zaehler = g.Postfach.ordnerliste, iter(range(100, 200))
+
+        def neue_mail(postfach):
+            self.server.ordner["INBOX"]["mails"][next(zaehler)] = mail("Neu")
+            return echt(postfach)
+        with mock.patch.object(g.Postfach, "ordnerliste", neue_mail):
+            self.assertFalse(self.lauf())
+        self.assertIn("die ganze Zeit etwas geändert", self.bericht())
+
+    def test_beschaedigte_datei_gleicher_groesse(self):
+        self.lauf()
+        pfad = self.ziel / self.mails()[2]
+        pfad.write_bytes(MIT_ANHANG.replace(b"AAECAwQF", b"BAECAwQF"))
+        (self.ziel / "_verwaltung" / "nachgelesen").unlink()
+        with mock.patch.object(g, "PRUEFTAGE", 1):
+            self.assertTrue(self.lauf())
+        self.assertEqual(pfad.read_bytes(), MIT_ANHANG)
+        self.assertTrue(pfad.with_suffix(".defekt").exists())
+
+    def test_beschaedigte_datei_ist_gesperrt(self):
+        self.lauf()
+        pfad = self.ziel / self.mails()[2]
+        pfad.write_bytes(MIT_ANHANG.replace(b"AAECAwQF", b"BAECAwQF"))
+        echt = os.replace
+
+        def gesperrt(von, nach):
+            if str(nach).endswith(".defekt"):
+                raise PermissionError(13, "belegt")
+            echt(von, nach)
+        (self.ziel / "_verwaltung" / "nachgelesen").unlink()
+        with mock.patch.object(g, "PRUEFTAGE", 1), mock.patch.object(g.os, "replace", gesperrt):
+            self.assertTrue(self.lauf())
+        self.assertEqual([p.read_bytes() for p in self.ziel.rglob("*Tür*")].count(MIT_ANHANG), 1)
+
+    def test_versaeumte_prueftage_werden_nachgeholt(self):
+        self.lauf()
+        (self.ziel / "_verwaltung" / "nachgelesen").write_text(str(g.dt.date.today().toordinal() - 40))
+        gelesen = []
+        echt = g.Ablage._heil
+        with mock.patch.object(g.Ablage, "_heil", lambda a, e: gelesen.append(e["datei"]) or echt(a, e)):
+            self.assertTrue(self.lauf())
+            self.assertEqual(len(gelesen), 5)
+            self.assertTrue(self.lauf())          # am selben Tag nicht noch einmal
+        self.assertEqual(len(gelesen), 5)
+
+    def test_nicht_lesbare_datei_ist_ein_fehler(self):
+        self.lauf()
+        (self.ziel / "_verwaltung" / "nachgelesen").unlink()
+        with mock.patch.object(g, "PRUEFTAGE", 1), mock.patch.object(g.Ablage, "_heil", side_effect=OSError(5, "E/A-Fehler")):
+            self.assertFalse(self.lauf())
+        self.assertIn("5 gesicherte Dateien ließen sich nicht nachlesen", self.bericht())
+
+    def test_mailordner_heisst_wie_eine_restdatei(self):
+        self.server.ordner["Kunde.eml.teil"] = self.server.ordner["Archiv.eml"] = {"gueltig": 5, "mails": {1: mail("Teil")}}
+        self.assertTrue(self.lauf())
+        self.assertTrue(self.lauf())
+        self.assertEqual(len(self.mails()), 5 + 2 + 1)      # der Ordner Archiv.eml zählt in mails() mit
+
+    def test_neu_nummeriert_mit_beschaedigter_datei(self):
+        self.lauf()
+        pfad = self.ziel / self.mails()[2]
+        pfad.write_bytes(MIT_ANHANG.replace(b"AAECAwQF", b"BAECAwQF"))
+        self.server.ordner["INBOX"]["gueltig"] = 70
+        self.assertTrue(self.lauf())
+        self.assertIn(MIT_ANHANG, [p.read_bytes() for p in self.ziel.rglob("*Tür*.eml")])
+
+    def test_beschaedigter_stand_wird_uebergangen(self):
+        self.lauf()
+        stand = self.ziel / "_verwaltung" / "stand.jsonl"
+        stand.write_text(stand.read_text("utf-8").replace('"sha256": "', '"sha256": "zz'), "utf-8")
+        self.assertTrue(self.lauf())
+        self.assertEqual(len(self.mails()), 5)
+
+    def test_scheiternde_mail_nur_einmal_je_lauf(self):
+        self.server.verweigert = {2}
+        self.assertFalse(self.lauf())
+        self.assertEqual(sum(b.startswith("UID FETCH 2 (") for b in self.server.befehle), 1)
+
+    def test_datei_verschwindet_nach_dem_letzten_abruf(self):
+        self.lauf()
+        echt = g.Postfach.trennen
+
+        def loeschen(postfach):
+            echt(postfach)
+            for p in self.ziel.rglob("*Hallo*.eml"):
+                p.unlink()
+        with mock.patch.object(g.Postfach, "trennen", loeschen):
+            self.lauf()
+            self.assertIn("Posteingang: 3 bei GMX, 2 gesichert", self.bericht())
+            self.assertIn("UNVOLLSTÄNDIG", self.bericht())
+
+    def test_zwei_gleiche_mails_sind_zwei_dateien(self):
+        self.server.ordner["INBOX"]["mails"][6] = mail()
+        self.assertTrue(self.lauf())
+        self.assertEqual(len(self.mails()), 6)
+
+    def test_laufwerk_wird_waehrend_des_laufs_getauscht(self):
+        echt = g.Ablage.laden
+
+        def tauschen(ablage):
+            echt(ablage)
+            self.ziel.rename(self.ziel.with_name("Original"))
+            g.ziel_anlegen(self.ziel, "andere@gmx.example")
+        with mock.patch.object(g.Ablage, "laden", tauschen), self.assertRaises(g.ZielFehler):
+            self.lauf()
+        self.assertEqual([p.name for p in self.ziel.rglob("*") if p.is_file()], ["sicherung.json"])
+
+    def test_groesse_passt_nicht(self):
+        echt = Sitzung.sende
+
+        def luegen(sitzung, *zeilen):
+            echt(sitzung, *(re.sub(r"(RFC822\.SIZE )(\d+)", r"\g<1>9\2", z) if isinstance(z, str) else z for z in zeilen))
+        with mock.patch.object(Sitzung, "sende", luegen):
+            self.assertTrue(self.lauf())
+        self.assertIn("Bei 5 neuen Mails nennt GMX eine andere Größe", self.bericht())
+
+    def test_pflichtangaben_fehlen(self):
+        echt = Sitzung.sende
+        for angabe in ("UIDVALIDITY", " EXISTS"):
+            with self.subTest(angabe), mock.patch.object(
+                    Sitzung, "sende", lambda sitzung, *z: echt(sitzung, *(x for x in z if angabe not in str(x)))):
+                self.assertFalse(self.lauf())
+        self.assertEqual(self.mails(), [])
+
+    def test_kopfzeile_mit_tausend_klammern(self):
+        self.server.ordner["INBOX"]["mails"][1] = mail(von="(" * 600 + "\r\n x" + ")" * 600 + " <a@b>")
+        self.assertTrue(self.lauf())
+        self.assertEqual(len(self.mails()), 5)
+
+    def test_kennwort_nie_im_protokoll(self):
+        self.server.kennwort = "anders"
+        echt = Sitzung.sende
+        with mock.patch.object(Sitzung, "sende", lambda sitzung, *z: echt(
+                sitzung, *(x + f" {KENNWORT}" if "AUTHENTICATIONFAILED" in str(x) else x for x in z))):
+            with self.assertRaisesRegex(g.AnmeldeFehler, r"\[AUTHENTICATIONFAILED\]\)"):
+                self.lauf()
+        self.assertNotIn(KENNWORT, self.bericht())
+
+    def test_abgebrochene_reste_stoeren_nicht(self):
+        with mock.patch.object(g.Ablage, "_anhaengen", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.lauf()
+        rest = self.ziel / "Mails" / "Posteingang" / "2026" / "x.eml.teil"
+        rest.write_bytes(b"halb")
+        self.assertTrue(self.lauf())
+        self.assertFalse(rest.exists())
+        self.assertEqual(len(self.mails()), 5)
+
+    def test_tippfehler_in_der_adresse_sperrt_den_ordner_nicht(self):
+        neu = self.ziel.with_name("Neu")
+        with self.assertRaises(g.AnmeldeFehler):
+            self.einrichten("tippfehler@gmx.example", neu)
+        self.assertFalse(neu.exists())
+        (neu / "_verwaltung").mkdir(parents=True)            # Abbruch mitten im Anlegen
+        self.assertTrue(g.ziel_anlegen(neu, ADRESSE))
+        fremd = self.ziel.with_name("Fremd") / "_verwaltung"
+        fremd.mkdir(parents=True)
+        (fremd / "wichtig.txt").touch()
+        with self.assertRaisesRegex(g.ZielFehler, "nicht leer"):
+            g.ziel_anlegen(fremd.parent, ADRESSE)
+
+    def test_kaputte_einstellungen_warnen(self):
+        (self.programm / "einstellungen.json").write_text('{"adresse":', "utf-8")
+        with mock.patch.object(g, "fenster_zeigen") as fenster, self.assertRaises(g.Abbruch):
+            g.befehl_sichern(True)
+        fenster.assert_called_once()
+
+    def test_bericht_oder_uebersicht_gesperrt(self):
+        echt = g.os.replace
+        for gesperrt, erwartet in (("Uebersicht.csv", True), ("Letzter-Lauf.txt", False)):
+            def ersetzen(von, nach):
+                if Path(nach).name == gesperrt:
+                    raise PermissionError(13, "belegt")
+                echt(von, nach)
+            with self.subTest(gesperrt), mock.patch.object(g.os, "replace", ersetzen):
+                self.assertEqual(self.lauf(), erwartet)
+        self.assertIn("Uebersicht.csv ist nicht auf dem neuesten Stand", self.bericht())
+
+    def test_gesperrter_ordner_haelt_den_rest_nicht_auf(self):
+        with mock.patch.dict(self.server.ordner, {"Zu": None}):
+            self.assertFalse(self.lauf())
+        self.assertEqual(len(self.mails()), 5)
+        self.assertIn("Zu: NICHT GESICHERT", self.bericht())
+
+    def test_lange_pfade_unter_windows(self):
+        ablage = g.Ablage("C:/" + "x" * 90, "")
+        with mock.patch.object(g, "WINDOWS", True):
+            self.assertIn("_COM¹", str(ablage._pfad("COM&ALk-", "/", 1, g.dt.datetime(2026, 1, 2), "V", "B")))
+            for ordner in ("INBOX", "A" * 50 + "/" + "B" * 30, "/".join(z * 50 for z in "ABCDEF")):
+                pfad = ablage._pfad(ordner, "/", 123456, g.dt.datetime(2026, 1, 2), "V" * 99, "B" * 200)
+                self.assertLessEqual(len(str(pfad)) + len("_2.teil") - len(".eml"), 259)
+
+    def einrichten(self, adresse, ziel, kennwort=KENNWORT, **mehr):
+        """Wie im Fenster, nur ohne die Windows-Aufgabe."""
+        with mock.patch.object(g, "aufgabe_anlegen") as aufgabe:
+            g.einrichten(adresse, ziel, kennwort, **mehr)
+        return aufgabe
+
+    def test_einrichten_sichern_entfernen(self):
+        neu = self.ziel.with_name("Zweiter Ordner")
+        for angaben in (("quatsch", neu), (ADRESSE, "relativ"), (ADRESSE, neu.parent), (ADRESSE, self.programm / "Mails"),
+                        (ADRESSE, neu.parent / ("x" * 100)), (ADRESSE, neu, "falsch")):
+            with self.subTest(angaben), self.assertRaises(g.Abbruch):
+                self.einrichten(*angaben)
+        self.assertFalse(neu.exists())
+        self.assertFalse((self.programm / "einstellungen.json").exists())
+        self.einrichten(f" {ADRESSE.upper()} ", neu, uhrzeit="18:00").assert_called_once_with("18:00")
+        with mock.patch.object(g, "kennwort_laden", lambda: KENNWORT), redirect_stdout(io.StringIO()):
+            self.assertEqual(g.main(["sichern"]), 0)
+            self.einrichten(ADRESSE, neu, "")                    # leeres Kennwort: das gespeicherte bleibt
+        self.assertEqual(len(list(neu.rglob("*.eml"))), 5)
+        self.assertEqual(g.einstellungen_laden()["uhrzeit"], "12:00")
+        self.assertTrue(g.letzter_erfolg())
+        for datei in (*self.programm.iterdir(), *neu.rglob("*")):
+            if datei.is_file():
+                self.assertNotIn(KENNWORT.encode(), datei.read_bytes(), datei)
+        with redirect_stdout(io.StringIO()), mock.patch.object(g, "aufgabe_entfernen"):
+            self.assertEqual(g.main(["entfernen"]), 0)
+            self.assertEqual(g.main(["sichern"]), 2)
+        self.assertEqual(len(list(neu.rglob("*.eml"))), 5)
+
+    def test_fat32_wird_abgelehnt(self):
+        with mock.patch.object(g, "laufwerk_ansehen", lambda w: g._Laufwerk(w, "Stick", "FAT32", 10**10)), \
+                self.assertRaisesRegex(g.ZielFehler, "FAT32"):
+            self.einrichten(ADRESSE, self.ziel.with_name("Stick"))
+
+    def zustand(self):
+        return json.loads((self.programm / "zustand.json").read_text("utf-8"))
+
+    def test_zustand_fuer_das_fenster(self):
+        self.einrichten(ADRESSE, self.ziel)
+        gesehen = []
+        echt = g.Postfach.mail_holen
+
+        def holen(postfach, uid):
+            g._zustand_schreiben()
+            gesehen.append(self.zustand())
+            return echt(postfach, uid)
+        with mock.patch.object(g, "kennwort_laden", lambda: KENNWORT), mock.patch.object(g.Postfach, "mail_holen", holen):
+            g.befehl_sichern(True)
+        self.assertTrue(all(z["laeuft"] for z in gesehen))
+        self.assertEqual([(z["nr"], z["von"]) for z in gesehen[:3]], [(1, 3), (2, 3), (3, 3)])
+        self.assertEqual(gesehen[0]["schritt"], "Ordner 1 von 4: Posteingang")
+        ende = self.zustand()
+        self.assertEqual((ende["laeuft"], ende["neu"], ende["gesamt"], ende["probleme"], ende["verloren"]), (False, 5, 5, 0, 0))
+        self.server.kennwort = "anders"
+        with mock.patch.object(g, "kennwort_laden", lambda: KENNWORT), self.assertRaises(g.AnmeldeFehler):
+            g.befehl_sichern(True)
+        self.assertIn("GMX hat die Anmeldung abgelehnt", self.zustand()["fehler"])
+        self.assertFalse(self.zustand()["laeuft"])
+
+    def test_warnung_nur_wenn_es_laenger_nicht_klappt(self):
+        self.einrichten(ADRESSE, self.ziel)
+        self.server.kennwort = "anders"
+        erfolg = self.programm / "letzter_erfolg"
+        with mock.patch.object(g, "fenster_zeigen") as fenster, mock.patch.object(g, "kennwort_laden", lambda: KENNWORT):
+            erfolg.touch()
+            with self.assertRaises(g.AnmeldeFehler):
+                g.befehl_sichern(True)
+            fenster.assert_not_called()
+            os.utime(erfolg, (0, 0))
+            with self.assertRaises(g.AnmeldeFehler):
+                g.befehl_sichern(True)
+            fenster.assert_called_once()
+            vorher = self.zustand()
+            with g.sperre("laeuft.lock", ""), self.assertRaises(g.LaeuftSchon):
+                g.befehl_sichern(True)
+            fenster.assert_called_once()
+            self.assertEqual(self.zustand(), vorher)
+
+
+if __name__ == "__main__":
+    unittest.main()
