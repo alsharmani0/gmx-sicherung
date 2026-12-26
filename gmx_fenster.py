@@ -91,7 +91,7 @@ class Fenster(tk.Tk):
         stil.configure("TEntry", padding=self.p(3))
         self.option_add("*TCombobox*Listbox.font", (SCHRIFT, 10))
         self.post = queue.Queue()       # Aufträge aus anderen Fäden an das Fenster
-        self.seite = None
+        self.seite, self.zuerst = None, self
         self.stand, self.gestartet = None, 0
         try:
             self.einstellungen = g.einstellungen_laden()
@@ -101,14 +101,14 @@ class Fenster(tk.Tk):
             self.uebersicht()
         else:
             self.formular()
-        self.nach_vorn()
+        self.after(100, self.nach_vorn)       # erst, wenn es zu sehen ist; vorher bekommt kein Feld den Cursor
         self.after(100, self.takt)
 
     def nach_vorn(self):
         """Das Setup und die Windows-Aufgabe öffnen Fenster sonst manchmal hinter den anderen."""
         self.attributes("-topmost", True)
         self.after(500, lambda: self.attributes("-topmost", False))
-        self.focus_lastfor().focus_force()          # das Eingabefeld, nicht das Fenster
+        self.zuerst.focus_force()
 
     # ------------------------------------------------------------ Bausteine
 
@@ -201,7 +201,8 @@ class Fenster(tk.Tk):
         if alt:
             self.knopf(unten, "Zurück", self.uebersicht).pack(side="right", padx=(self.p(10), 0))
         self.bind("<Return>", lambda _: self.los.invoke())
-        (kennwort if alt else adresse).focus_set()
+        self.zuerst = kennwort if alt else adresse
+        self.zuerst.focus_set()
 
     def feld(self, name, eingabe, knopf=None):
         zeile = self.seite.grid_size()[1]

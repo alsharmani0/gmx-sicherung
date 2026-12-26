@@ -148,7 +148,7 @@ def main():
            "Python ist von der Python Software Foundation signiert")
 
     # 2. Mit der Tastatur ausfüllen, erst mit falschem Passwort
-    pruefe(user32.GetForegroundWindow() == fenster(), "Das Fenster liegt vorn")
+    pruefe(user32.GetForegroundWindow() == fenster(), "Das Fenster liegt vorn")     # und der Cursor steht im ersten Feld
     pyautogui.write("test@gmx.de", 0.02)
     pyautogui.press("tab")
     pyautogui.write("falsch", 0.02)
@@ -173,7 +173,7 @@ def main():
     pyautogui.write(KENNWORT, 0.02)
     bild("5-ausgefuellt")
     pyautogui.press("enter")
-    warte(lambda: zustand().get("von"), "Windows-Aufgabe läuft und holt Mails", 90)
+    warte(lambda: zustand().get("von"), "Windows-Aufgabe läuft und holt Mails", 45)
     time.sleep(1)
     bild("6-laeuft")
     ruhe()
