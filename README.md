@@ -41,7 +41,7 @@ nötig, aus der ZIP-Datei läuft das Programm trotzdem (ab Version 1.1):
 2. Erst dann: Rechtsklick > *Alle extrahieren*. Den Ordner dorthin legen, wo er bleiben kann, und später nicht verschieben.
 3. Darin `Starten.cmd` doppelklicken. So öffnet sich das Fenster auch später wieder.
 
-Zum Entfernen `Entfernen.cmd` starten, dann diesen Ordner und den Ordner `GMX-Sicherung` im Benutzerordner löschen.
+Zum Entfernen erst `Entfernen.cmd` starten, dann den Ordner löschen.
 
 Wer das Programm schon mit der Setup-Datei installiert hat, kann Smart App Control wieder einschalten, es läuft weiter.
 Nur zum Aktualisieren und Deinstallieren muss es kurz aus sein.

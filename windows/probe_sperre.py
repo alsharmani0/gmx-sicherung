@@ -33,9 +33,11 @@ def gesperrt():
 
 def bildschirm_frei():
     """Der Testrechner zeigt bildschirmfüllend die Ersteinrichtung von Windows. Sie muss weg, sonst tippt die Probe dort hinein."""
-    print("Vorn liegt:", ps("Get-Process | Where-Object MainWindowTitle | ForEach-Object { $_.Name + ': ' + $_.MainWindowTitle }"))
     ps("Get-Process | Where-Object Name -match '^(WWAHost|UserOOBEBroker|CloudExperienceHost)' | Stop-Process -Force; exit 0")
+    time.sleep(5)
+    pyautogui.press("esc")          # Danach klappt das Startmenü auf
     time.sleep(2)
+    bild("s0-bildschirm")
 
 
 def lauf(text):
